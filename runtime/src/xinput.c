@@ -1,7 +1,11 @@
 /*
  * xinput.c - XInput for the recompiled game: up to four pads whose state the platform layer
  * sets (SDL gamepads and the on-screen pad on Android, android_main.c; nothing on the host).
- * Unity's input system uses XInput when Windows.Gaming.Input is not there.
+ * Pad 0 is connected from startup and identified as an original wired Xbox
+ * controller (Microsoft VID 0x045E / Xbox 360 PID 0x028E, subtype GAMEPAD;
+ * see W64_PAD_* in w64.h) so the game picks its Xbox layout/prompts.
+ * Windows.Gaming.Input (win_more.c) reads the same state via
+ * w64_xinput_snapshot(). SOTTR dynamically loads xinput1_3/1_4/9_1_0.
  */
 #include "w64.h"
 #include <pthread.h>
@@ -59,6 +63,24 @@ void w64_xinput_set(int idx, int connected, uint16_t buttons, uint8_t lt, uint8_
     }
 }
 
+/* Snapshot for Windows.Gaming.Input: same latched-button view XInputGetState
+ * reports, so a short touch tap is visible to both APIs. */
+int w64_xinput_snapshot(int idx, w64_pad_state_t *out)
+{
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (idx < 0 || idx > 3) return 0;
+    pthread_mutex_lock(&g_mu);
+    out->buttons = hold(&g_pads[idx]);
+    out->connected = g_pads[idx].connected;
+    out->packet = g_pads[idx].packet;
+    out->lt = g_pads[idx].lt; out->rt = g_pads[idx].rt;
+    out->lx = g_pads[idx].lx; out->ly = g_pads[idx].ly;
+    out->rx = g_pads[idx].rx; out->ry = g_pads[idx].ry;
+    pthread_mutex_unlock(&g_mu);
+    return out->connected;
+}
+
 #define ERROR_DEVICE_NOT_CONNECTED 1167u
 #define ERROR_EMPTY_ 4306u
 
@@ -71,8 +93,18 @@ static void XInputGetState_(CPU *c)
     uint16_t buttons = hold(&g_pads[i]);
     pad_t p = g_pads[i];
     pthread_mutex_unlock(&g_mu);
-    if (!p.connected) RET(ERROR_DEVICE_NOT_CONNECTED);
-    { static int logged; if (!logged && i == 0) { logged = 1; w64_log("[xinput] pad 0 polled (connected=1)"); } }
+    if (!p.connected) {
+        static int logged_dc;
+        if (!logged_dc) { logged_dc = 1; w64_log("[xinput] GetState pad %u -> NOT_CONNECTED", i); }
+        RET(ERROR_DEVICE_NOT_CONNECTED);
+    }
+    { static int logged; static uint16_t prev_btn; static unsigned nlog;
+      if (!logged && i == 0) { logged = 1;
+          w64_log("[xinput] pad 0 polled (connected=1, %s VID=%04x PID=%04x subtype=GAMEPAD)",
+                  W64_PAD_NAME, W64_PAD_VID, W64_PAD_PID); }
+      if (i == 0 && buttons != prev_btn) { prev_btn = buttons;
+          if (nlog++ < 200) w64_log("[xinput] GetState buttons=%#x lt=%u rt=%u packet=%u",
+                                    buttons, p.lt, p.rt, p.packet); } }
     uint64_t s = A(1);
     wr32(s, p.packet); wr16(s + 4, buttons); wr8(s + 6, p.lt); wr8(s + 7, p.rt);
     wr16(s + 8, (uint16_t)p.lx); wr16(s + 10, (uint16_t)p.ly); wr16(s + 12, (uint16_t)p.rx); wr16(s + 14, (uint16_t)p.ry);
@@ -80,17 +112,42 @@ static void XInputGetState_(CPU *c)
 }
 static void XInputSetState_(CPU *c) { uint32_t i = AU(0); RET(i <= 3 && g_pads[i].connected ? 0 : ERROR_DEVICE_NOT_CONNECTED); }
 /* XINPUT_CAPABILITIES: Type 0, SubType 1, Flags 2, Gamepad 4 (12 bytes), Vibration 16 (4) */
+static void fill_caps(uint64_t s)
+{
+    memset((void *)(uintptr_t)s, 0, 20);
+    wr8(s, 1 /* XINPUT_DEVTYPE_GAMEPAD */); wr8(s + 1, 1 /* XINPUT_DEVSUBTYPE_GAMEPAD */);
+    /* Flags: wired (no XINPUT_CAPS_WIRELESS), voice supported like a real pad. */
+    wr16(s + 2, 0x0004 /* XINPUT_CAPS_VOICE_SUPPORTED */);
+    wr16(s + 4, 0xF3FF); wr8(s + 6, 255); wr8(s + 7, 255);
+    wr16(s + 8, 0xFFC0); wr16(s + 10, 0xFFC0); wr16(s + 12, 0xFFC0); wr16(s + 14, 0xFFC0);
+    wr16(s + 16, 0xFFFF); wr16(s + 18, 0xFFFF);
+}
 static void XInputGetCapabilities_(CPU *c)
 {
     uint32_t i = AU(0);
     if (i > 3 || !g_pads[i].connected) RET(ERROR_DEVICE_NOT_CONNECTED);
-    { static int logged; if (!logged) { logged = 1; w64_log("[xinput] GetCapabilities pad %u connected=1", i); } }
-    uint64_t s = A(2);
-    memset((void *)(uintptr_t)s, 0, 20);
-    wr8(s, 1 /* XINPUT_DEVTYPE_GAMEPAD */); wr8(s + 1, 1 /* GAMEPAD */);
-    wr16(s + 4, 0xF3FF); wr8(s + 6, 255); wr8(s + 7, 255);
-    wr16(s + 8, 0xFFC0); wr16(s + 10, 0xFFC0); wr16(s + 12, 0xFFC0); wr16(s + 14, 0xFFC0);
-    wr16(s + 16, 0xFFFF); wr16(s + 18, 0xFFFF);
+    { static int logged; if (!logged) { logged = 1;
+        w64_log("[xinput] GetCapabilities pad %u connected=1 type=GAMEPAD subtype=GAMEPAD (%s VID=%04x PID=%04x)",
+                i, W64_PAD_NAME, W64_PAD_VID, W64_PAD_PID); } }
+    if (A(2)) fill_caps(A(2));
+    RET(0);
+}
+/* Undocumented ordinal 108, XInputGetCapabilitiesEx(reserved=1, idx, flags,
+ * XINPUT_CAPABILITIES_EX*): Capabilities(20) + VendorId/ProductId/
+ * VersionNumber/unk1 (u16 each) + unk2 (u32). Games use it to identify the
+ * controller model; report the original Xbox pad. */
+static void XInputGetCapabilitiesEx_(CPU *c)
+{
+    uint32_t i = AU(1);
+    if (i > 3 || !g_pads[i].connected) RET(ERROR_DEVICE_NOT_CONNECTED);
+    { static int logged; if (!logged) { logged = 1;
+        w64_log("[xinput] GetCapabilitiesEx pad %u -> VID=%04x PID=%04x (%s)", i, W64_PAD_VID, W64_PAD_PID, W64_PAD_NAME); } }
+    uint64_t s = A(3);
+    if (s) {
+        memset((void *)(uintptr_t)s, 0, 32);
+        fill_caps(s);
+        wr16(s + 20, W64_PAD_VID); wr16(s + 22, W64_PAD_PID); wr16(s + 24, 0x0114 /* version */);
+    }
     RET(0);
 }
 static void XInputEnable_(CPU *c) { RETV(); }
@@ -128,9 +185,21 @@ static void XInputGetBatteryInformation_(CPU *c) { uint32_t i = AU(0); if (i > 3
     { dll, "XInputGetKeystroke", XInputGetKeystroke_ }, { dll, "XInputGetBatteryInformation", XInputGetBatteryInformation_ }, \
     { dll, "#2", XInputGetState_ }, { dll, "#3", XInputSetState_ }, { dll, "#4", XInputGetCapabilities_ }, \
     { dll, "#5", XInputEnable_ }, { dll, "#6", XInputGetKeystroke_ }, { dll, "#7", XInputGetBatteryInformation_ }, \
-    { dll, "#100", XInputGetState_ }        /* XInputGetStateEx (guide button) */
+    { dll, "XInputGetCapabilitiesEx", XInputGetCapabilitiesEx_ }, \
+    { dll, "#100", XInputGetState_ },       /* XInputGetStateEx (guide button) */ \
+    { dll, "#108", XInputGetCapabilitiesEx_ }
 static const w64_export_t xinput_exports[] = {
     XI("xinput1_4.dll"), XI("xinput1_3.dll"), XI("xinput9_1_0.dll"), XI("xinput1_2.dll"), XI("xinput1_1.dll"),
     { 0 }
 };
-__attribute__((constructor(102))) static void xinput_init(void) { w64_register(xinput_exports); }
+__attribute__((constructor(102))) static void xinput_init(void)
+{
+    w64_register(xinput_exports);
+    /* Pad 0 (touch overlay merged with any hardware pad) is connected from
+     * startup, before the game first polls: android_main pad_publish() also
+     * runs before the game thread, but a poll racing it must not see a
+     * disconnected pad and latch "no controller" for the session. */
+    g_pads[0].connected = 1;
+    w64_log("[xinput] pad 0 connected at startup: %s VID=%04x PID=%04x subtype=GAMEPAD (wired)",
+            W64_PAD_NAME, W64_PAD_VID, W64_PAD_PID);
+}

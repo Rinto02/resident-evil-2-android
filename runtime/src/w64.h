@@ -159,6 +159,24 @@ uint32_t w64_get_last_error(void);
 /* time */
 uint64_t w64_now_ns(void);
 
+/* ---- gamepad identity + snapshot (xinput.c) ----
+ * The touch overlay + any hardware pad are presented to the game as one
+ * original wired Xbox controller: Microsoft VID 0x045E, Xbox 360 PID
+ * 0x028E, XInput subtype GAMEPAD, WGI DisplayName "Xbox Controller".
+ * XInput, Windows.Gaming.Input Gamepad and RawGameController all read the
+ * same pad-0 state through this snapshot (latched short taps included). */
+#define W64_PAD_VID 0x045Eu
+#define W64_PAD_PID 0x028Eu
+#define W64_PAD_NAME "Xbox Controller"
+typedef struct {
+    int connected;
+    uint32_t packet;
+    uint16_t buttons;                    /* XINPUT_GAMEPAD_* bits */
+    uint8_t lt, rt;                      /* 0..255 */
+    int16_t lx, ly, rx, ry;              /* up = positive Y */
+} w64_pad_state_t;
+int w64_xinput_snapshot(int idx, w64_pad_state_t *out);   /* 1 = connected */
+
 /* the TEB of the calling thread */
 extern __thread uint8_t *w64_teb;
 #define TEB_STACK_BASE   0x08

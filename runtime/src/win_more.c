@@ -6,6 +6,7 @@
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include <pthread.h>
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
@@ -203,12 +204,708 @@ static void CoGetApartmentType_(CPU *c)
 
 static void GetRestrictedErrorInfo_(CPU *c) { if (A(0)) wr64(A(0), 0); RET(1); } /* S_FALSE */
 
-/* Minimal WinRT HSTRING + Ro* stubs for Unity 6 */
+/* Minimal WinRT HSTRING + Ro* + Windows.Gaming.Input.
+ * SOTTR contains Windows.Gaming.Input.Gamepad / RawGameController strings
+ * and logs "Could not initialize Windows.Gaming.Input" when activation
+ * fails (RoActivateInstance used to return REGDB_E_CLASSNOTREG here), then
+ * falls back to dynamically-loaded XInput. Implement the real thing: one
+ * original Xbox controller (VID 0x045E/PID 0x028E, "Xbox Controller")
+ * backed by the same pad-0 state as XInput (w64_xinput_snapshot), so the
+ * touch overlay + hardware pad drive Gamepad, RawGameController and
+ * XInput identically. ABI slot order per windows.gaming.input.idl:
+ * IInspectable = QI/AddRef/Release/GetIids/GetRuntimeClassName/
+ * GetTrustLevel (0-5), then interface methods in IDL order. Vtables are
+ * padded with E_NOTIMPL stubs so a QI for an interface we do not model
+ * (parameterized IVectorView/IIterable GUIDs, IAgileObject, ...) can be
+ * accepted-and-logged instead of failing enumeration. */
 typedef struct { uint32_t len; uint32_t flags; const uint16_t *ptr; } w64_hstr_t;
-static void RoInitialize_(CPU *c) { RET(0); } /* S_OK */
+static uint64_t make_hstring(const char *utf8)
+{
+    uint32_t len = (uint32_t)strlen(utf8);
+    w64_hstr_t *h = malloc(sizeof(w64_hstr_t) + ((size_t)len + 1) * 2);
+    uint16_t *buf = (uint16_t *)(h + 1);
+    for (uint32_t i = 0; i < len; i++) buf[i] = (uint8_t)utf8[i];
+    buf[len] = 0;
+    h->len = len; h->flags = 1; h->ptr = buf;
+    return (uint64_t)(uintptr_t)h;
+}
+static void hstr_to_utf8(uint64_t hs, char *out, size_t cap)
+{
+    w64_hstr_t *h = (w64_hstr_t *)(uintptr_t)hs;
+    size_t n = 0;
+    if (h && h->ptr) {
+        n = h->len;
+        if (n >= cap) n = cap - 1;
+        for (size_t i = 0; i < n; i++) out[i] = h->ptr[i] < 128 ? (char)h->ptr[i] : '?';
+    }
+    out[n] = 0;
+}
+
+typedef struct { uint32_t d1; uint16_t d2, d3; uint8_t d4[8]; } wgi_guid_t;
+static const wgi_guid_t IID_IUnknown_ = { 0x00000000, 0x0000, 0x0000, { 0xC0,0,0,0,0,0,0,0x46 } };
+static const wgi_guid_t IID_IInspectable_ = { 0xAF86E2E0, 0xB12D, 0x4C6A, { 0x9C,0x5A,0xD7,0xAA,0x65,0x10,0x1E,0x90 } };
+static const wgi_guid_t IID_IActivationFactory_ = { 0x00000035, 0x0000, 0x0000, { 0xC0,0,0,0,0,0,0,0x46 } };
+static const wgi_guid_t IID_IGamepad_ = { 0xBC7BB43C, 0x0A69, 0x3903, { 0x9E,0x9D,0xA5,0x0F,0x86,0xA4,0x5D,0xE5 } };
+static const wgi_guid_t IID_IGamepad2_ = { 0x3C1689BD, 0x5915, 0x4245, { 0xB0,0xC0,0xC8,0x9F,0xAE,0x03,0x08,0xFF } };
+static const wgi_guid_t IID_IGameController_ = { 0x1BAF6522, 0x5F64, 0x42C5, { 0x82,0x67,0xB9,0xFE,0x22,0x15,0xBF,0xBD } };
+static const wgi_guid_t IID_IGameControllerBatteryInfo_ = { 0xDCECC681, 0x3963, 0x4DA6, { 0x95,0x5D,0x55,0x3F,0x3B,0x6F,0x61,0x61 } };
+static const wgi_guid_t IID_IGamepadStatics_ = { 0x8BBCE529, 0xD49C, 0x39E9, { 0x95,0x60,0xE4,0x7D,0xDE,0x96,0xB7,0xC8 } };
+static const wgi_guid_t IID_IGamepadStatics2_ = { 0x42676DC5, 0x0856, 0x47C4, { 0x92,0x13,0xB3,0x95,0x50,0x4C,0x3A,0x3C } };
+static const wgi_guid_t IID_IRawGameController_ = { 0x7CAD6D91, 0xA7E1, 0x4F71, { 0x9A,0x78,0x33,0xE9,0xC5,0xDF,0xEA,0x62 } };
+static const wgi_guid_t IID_IRawGameController2_ = { 0x43C0C035, 0xBB73, 0x4756, { 0xA7,0x87,0x3E,0xD6,0xBE,0xA6,0x17,0xBD } };
+static const wgi_guid_t IID_IRawGameControllerStatics_ = { 0xEB8D0792, 0xE95A, 0x4B19, { 0xAF,0xC7,0x0A,0x59,0xF8,0xBF,0x75,0x9E } };
+static int guid_eq(const void *g, const wgi_guid_t *want) { return g && memcmp(g, want, 16) == 0; }
+static void guid_str(const void *g, char *out, size_t cap)
+{
+    if (!g) { snprintf(out, cap, "(null)"); return; }
+    const uint8_t *b = (const uint8_t *)g;
+    uint32_t d1; uint16_t d2, d3;
+    memcpy(&d1, b, 4); memcpy(&d2, b + 4, 2); memcpy(&d3, b + 6, 2);
+    snprintf(out, cap, "{%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}",
+             d1, d2, d3, b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+}
+
+enum { K_GP_STATICS, K_RAW_STATICS, K_GAMEPAD, K_RAW, K_VECTOR, K_ITERATOR };
+enum { ITEM_GAMEPAD, ITEM_RAW, ITEM_NONE };
+struct wgi_obj;
+typedef struct { uint64_t vtbl; struct wgi_obj *self; } wgi_iface_t;
+typedef struct wgi_obj {
+    wgi_iface_t ifaces[6];
+    int32_t refs;
+    int immortal, kind, item, pos;
+    double vibration[4];
+} wgi_obj_t;
+static const char *wgi_kind_name(wgi_obj_t *o)
+{
+    if (!o) return "(null)";
+    switch (o->kind) {
+    case K_GP_STATICS: return "GamepadStatics";
+    case K_RAW_STATICS: return "RawGameControllerStatics";
+    case K_GAMEPAD: return "Gamepad";
+    case K_RAW: return "RawGameController";
+    case K_VECTOR: return o->item == ITEM_RAW ? "IVectorView<RawGameController>" :
+                            o->item == ITEM_GAMEPAD ? "IVectorView<Gamepad>" : "IVectorView<empty>";
+    default: return "IIterator";
+    }
+}
+static const char *wgi_class_name(wgi_obj_t *o)
+{
+    if (!o) return "Windows.Gaming.Input.Gamepad";
+    if (o->kind == K_RAW || o->kind == K_RAW_STATICS) return "Windows.Gaming.Input.RawGameController";
+    if (o->kind == K_VECTOR || o->kind == K_ITERATOR)
+        return o->item == ITEM_RAW ? "Windows.Foundation.Collections.IVectorView`1<Windows.Gaming.Input.RawGameController>"
+                                   : "Windows.Foundation.Collections.IVectorView`1<Windows.Gaming.Input.Gamepad>";
+    return "Windows.Gaming.Input.Gamepad";
+}
+static wgi_obj_t *wgi_self(CPU *c)
+{
+    wgi_iface_t *i = (wgi_iface_t *)AP(0);
+    return i ? i->self : NULL;
+}
+static void wgi_addref_obj(wgi_obj_t *o) { if (o) __atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED); }
+
+static uint64_t vt_gp_statics[48], vt_gp_statics2[48], vt_raw_statics[48], vt_factory[48];
+static uint64_t vt_gamepad[48], vt_gamepad2[48], vt_raw[48], vt_raw2[48];
+static uint64_t vt_controller[48], vt_battery[48], vt_vector[48], vt_iterable[48], vt_iterator[48];
+static wgi_obj_t *g_gp_statics, *g_raw_statics, *g_gamepad, *g_raw;
+static wgi_obj_t *g_vec_gamepad, *g_vec_raw, *g_vec_empty;
+static pthread_once_t g_wgi_once = PTHREAD_ONCE_INIT;
+
+static wgi_obj_t *wgi_new_obj(int kind, int item, int immortal)
+{
+    wgi_obj_t *o = (wgi_obj_t *)calloc(1, sizeof(*o));
+    o->refs = 1; o->immortal = immortal; o->kind = kind; o->item = item;
+    uint64_t *vts[6] = { 0 };
+    switch (kind) {
+    case K_GP_STATICS: vts[0] = vt_gp_statics; vts[1] = vt_gp_statics2; vts[2] = vt_factory; break;
+    case K_RAW_STATICS: vts[0] = vt_raw_statics; vts[1] = vt_factory; break;
+    case K_GAMEPAD: vts[0] = vt_gamepad; vts[1] = vt_controller; vts[2] = vt_gamepad2; vts[3] = vt_battery; break;
+    case K_RAW: vts[0] = vt_raw; vts[1] = vt_controller; vts[2] = vt_raw2; vts[3] = vt_battery; break;
+    case K_VECTOR: vts[0] = vt_vector; vts[1] = vt_iterable; break;
+    default: vts[0] = vt_iterator; break;
+    }
+    for (int i = 0; i < 6; i++) {
+        o->ifaces[i].vtbl = (uint64_t)(uintptr_t)(vts[i] ? vts[i] : vts[0]);
+        o->ifaces[i].self = o;
+    }
+    return o;
+}
+static wgi_obj_t *wgi_item_obj(int item)
+{
+    return item == ITEM_RAW ? g_raw : item == ITEM_GAMEPAD ? g_gamepad : NULL;
+}
+static int wgi_count(wgi_obj_t *o) { return o && o->item != ITEM_NONE ? 1 : 0; }
+
+/* ---- IInspectable ---- */
+static int wgi_qi_index(wgi_obj_t *o, const void *guid, int *known)
+{
+    *known = 1;
+    if (!guid || guid_eq(guid, &IID_IUnknown_) || guid_eq(guid, &IID_IInspectable_)) return 0;
+    switch (o->kind) {
+    case K_GP_STATICS:
+        if (guid_eq(guid, &IID_IGamepadStatics_)) return 0;
+        if (guid_eq(guid, &IID_IGamepadStatics2_)) return 1;
+        if (guid_eq(guid, &IID_IActivationFactory_)) return 2;
+        break;
+    case K_RAW_STATICS:
+        if (guid_eq(guid, &IID_IRawGameControllerStatics_)) return 0;
+        if (guid_eq(guid, &IID_IActivationFactory_)) return 1;
+        break;
+    case K_GAMEPAD:
+        if (guid_eq(guid, &IID_IGamepad_)) return 0;
+        if (guid_eq(guid, &IID_IGameController_)) return 1;
+        if (guid_eq(guid, &IID_IGamepad2_)) return 2;
+        if (guid_eq(guid, &IID_IGameControllerBatteryInfo_)) return 3;
+        break;
+    case K_RAW:
+        if (guid_eq(guid, &IID_IRawGameController_)) return 0;
+        if (guid_eq(guid, &IID_IGameController_)) return 1;
+        if (guid_eq(guid, &IID_IRawGameController2_)) return 2;
+        if (guid_eq(guid, &IID_IGameControllerBatteryInfo_)) return 3;
+        break;
+    default: /* vector/iterator: parameterized GUIDs, accept primary iface */
+        return 0;
+    }
+    *known = 0;
+    return 0;
+}
+static void wgi_QI_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (!o || !A(2)) RET(0x80004003u); /* E_POINTER */
+    int known;
+    int idx = wgi_qi_index(o, AP(1), &known);
+    if (!known) {
+        static unsigned n;
+        if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 40) {
+            char gs[48]; guid_str(AP(1), gs, sizeof gs);
+            w64_log("[wgi] %s QueryInterface unknown %s -> primary iface (accepted)", wgi_kind_name(o), gs);
+        }
+    }
+    wgi_addref_obj(o);
+    wr64(A(2), (uint64_t)(uintptr_t)&o->ifaces[idx]);
+    RET(0);
+}
+static void wgi_AddRef_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    RET(o ? (uint32_t)__atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED) : 0);
+}
+static void wgi_Release_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (!o) RET(0);
+    int32_t r = __atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL);
+    if (r <= 0 && !o->immortal) { free(o); RET(0); }
+    RET(r > 0 ? (uint32_t)r : 0);
+}
+static void wgi_GetIids_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (!A(1) || !A(2)) RET(0x80004003u);
+    const wgi_guid_t *g = &IID_IInspectable_;
+    if (o) switch (o->kind) {
+    case K_GP_STATICS: g = &IID_IGamepadStatics_; break;
+    case K_RAW_STATICS: g = &IID_IRawGameControllerStatics_; break;
+    case K_GAMEPAD: g = &IID_IGamepad_; break;
+    case K_RAW: g = &IID_IRawGameController_; break;
+    default: break;
+    }
+    void *arr = malloc(16);          /* CoTaskMemFree is free() here */
+    memcpy(arr, g, 16);
+    wr32(A(1), 1);
+    wr64(A(2), (uint64_t)(uintptr_t)arr);
+    RET(0);
+}
+static void wgi_GetRuntimeClassName_(CPU *c)
+{
+    if (!A(1)) RET(0x80004003u);
+    wr64(A(1), make_hstring(wgi_class_name(wgi_self(c))));
+    RET(0);
+}
+static void wgi_GetTrustLevel_(CPU *c) { if (A(1)) wr32(A(1), 0 /* BaseTrust */); RET(0); }
+static void wgi_stub_(CPU *c)
+{
+    static unsigned n;
+    if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 40)
+        w64_log("[wgi] unmodelled method on %s -> E_NOTIMPL", wgi_kind_name(wgi_self(c)));
+    RET(0x80004001u);
+}
+
+/* ---- events: controller is always present in the list; handlers are
+ * recorded (token returned) but not invoked synchronously from inside
+ * add_* (reentrancy/deadlock risk if the caller holds its input lock).
+ * Callers that only wait for GamepadAdded instead of enumerating
+ * get_Gamepads would show up here in the log. ---- */
+static struct { uint64_t handler; int64_t token; int which; } g_wgi_handlers[32];
+static int64_t g_wgi_token_seq;
+static void wgi_add_event(CPU *c, int which, const char *name)
+{
+    int64_t token = __atomic_add_fetch(&g_wgi_token_seq, 1, __ATOMIC_RELAXED);
+    for (int i = 0; i < 32; i++)
+        if (!g_wgi_handlers[i].handler) {
+            g_wgi_handlers[i].handler = A(1);
+            g_wgi_handlers[i].token = token;
+            g_wgi_handlers[i].which = which;
+            break;
+        }
+    if (A(2)) wr64(A(2), (uint64_t)token);
+    w64_log("[wgi] add_%s handler=%#llx token=%lld (%s already in list)",
+            name, (unsigned long long)A(1), (long long)token, W64_PAD_NAME);
+    RET(0);
+}
+static void wgi_remove_event(CPU *c, int which, const char *name)
+{
+    int64_t token = (int64_t)A(1);
+    for (int i = 0; i < 32; i++)
+        if (g_wgi_handlers[i].token == token && g_wgi_handlers[i].which == which)
+            g_wgi_handlers[i].handler = 0;
+    w64_log("[wgi] remove_%s token=%lld", name, (long long)token);
+    RET(0);
+}
+#define WGI_EVENT(which, name) \
+    static void wgi_add_##name##_(CPU *c) { wgi_add_event(c, which, #name); } \
+    static void wgi_remove_##name##_(CPU *c) { wgi_remove_event(c, which, #name); }
+WGI_EVENT(0, GamepadAdded)
+WGI_EVENT(1, GamepadRemoved)
+WGI_EVENT(2, RawGameControllerAdded)
+WGI_EVENT(3, RawGameControllerRemoved)
+WGI_EVENT(4, HeadsetConnected)
+WGI_EVENT(5, HeadsetDisconnected)
+WGI_EVENT(6, UserChanged)
+
+/* ---- statics ---- */
+static void wgi_get_Gamepads_(CPU *c)
+{
+    if (!A(1)) RET(0x80004003u);
+    static unsigned n;
+    if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 20)
+        w64_log("[wgi] get_Gamepads -> 1 controller (%s VID=%04x PID=%04x)", W64_PAD_NAME, W64_PAD_VID, W64_PAD_PID);
+    wgi_addref_obj(g_vec_gamepad);
+    wr64(A(1), (uint64_t)(uintptr_t)&g_vec_gamepad->ifaces[0]);
+    RET(0);
+}
+static void wgi_get_RawGameControllers_(CPU *c)
+{
+    if (!A(1)) RET(0x80004003u);
+    static unsigned n;
+    if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 20)
+        w64_log("[wgi] get_RawGameControllers -> 1 controller (%s VID=%04x PID=%04x)", W64_PAD_NAME, W64_PAD_VID, W64_PAD_PID);
+    wgi_addref_obj(g_vec_raw);
+    wr64(A(1), (uint64_t)(uintptr_t)&g_vec_raw->ifaces[0]);
+    RET(0);
+}
+static void wgi_FromGameController_(CPU *c)   /* (controller, out**) on statics */
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (!A(2)) RET(0x80004003u);
+    wgi_obj_t *item = (o && o->kind == K_RAW_STATICS) ? g_raw : g_gamepad;
+    w64_log("[wgi] %s FromGameController(%#llx) -> %s", wgi_kind_name(o),
+            (unsigned long long)A(1), wgi_kind_name(item));
+    if (!A(1)) { wr64(A(2), 0); RET(0); }
+    wgi_addref_obj(item);
+    wr64(A(2), (uint64_t)(uintptr_t)&item->ifaces[0]);
+    RET(0);
+}
+static void wgi_ActivateInstance_(CPU *c)     /* IActivationFactory slot 6 */
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (!A(1)) RET(0x80004003u);
+    wgi_obj_t *item = (o && o->kind == K_RAW_STATICS) ? g_raw : g_gamepad;
+    w64_log("[wgi] ActivateInstance on %s -> %s", wgi_kind_name(o), wgi_kind_name(item));
+    wgi_addref_obj(item);
+    wr64(A(1), (uint64_t)(uintptr_t)&item->ifaces[0]);
+    RET(0);
+}
+
+/* ---- Gamepad ---- */
+static uint32_t wgi_buttons(uint16_t b)       /* XInput bits -> GamepadButtons */
+{
+    uint32_t r = 0;
+    if (b & 0x0010) r |= 0x0001;              /* START -> Menu */
+    if (b & 0x0020) r |= 0x0002;              /* BACK -> View */
+    if (b & 0x1000) r |= 0x0004;              /* A */
+    if (b & 0x2000) r |= 0x0008;              /* B */
+    if (b & 0x4000) r |= 0x0010;              /* X */
+    if (b & 0x8000) r |= 0x0020;              /* Y */
+    if (b & 0x0001) r |= 0x0040;              /* DPadUp */
+    if (b & 0x0002) r |= 0x0080;              /* DPadDown */
+    if (b & 0x0004) r |= 0x0100;              /* DPadLeft */
+    if (b & 0x0008) r |= 0x0200;              /* DPadRight */
+    if (b & 0x0100) r |= 0x0400;              /* LeftShoulder */
+    if (b & 0x0200) r |= 0x0800;              /* RightShoulder */
+    if (b & 0x0040) r |= 0x1000;              /* LeftThumbstick */
+    if (b & 0x0080) r |= 0x2000;              /* RightThumbstick */
+    return r;
+}
+static double clamp1(int16_t v) { double d = v / 32767.0; return d < -1 ? -1 : d > 1 ? 1 : d; }
+static void wgi_get_Vibration_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (!A(1)) RET(0x80004003u);
+    memcpy(AP(1), o ? o->vibration : (double[]){0,0,0,0}, 32);
+    RET(0);
+}
+static void wgi_put_Vibration_(CPU *c)        /* struct by reference (32 bytes) */
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (o && A(1)) {
+        memcpy(o->vibration, AP(1), 32);
+        static unsigned n;
+        if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 10)
+            w64_log("[wgi] put_Vibration L=%.2f R=%.2f LT=%.2f RT=%.2f",
+                    o->vibration[0], o->vibration[1], o->vibration[2], o->vibration[3]);
+    }
+    RET(0);
+}
+static void wgi_Gamepad_GetCurrentReading_(CPU *c)
+{
+    if (!A(1)) RET(0x80004003u);
+    w64_pad_state_t p;
+    w64_xinput_snapshot(0, &p);
+    uint8_t *r = AP(1);                       /* GamepadReading, 64 bytes */
+    memset(r, 0, 64);
+    uint64_t ts = w64_now_ns() / 1000;        /* microseconds */
+    uint32_t btn = wgi_buttons(p.buttons);
+    double v[6] = { p.lt / 255.0, p.rt / 255.0, clamp1(p.lx), clamp1(p.ly), clamp1(p.rx), clamp1(p.ry) };
+    memcpy(r, &ts, 8);
+    memcpy(r + 8, &btn, 4);
+    memcpy(r + 16, v, sizeof v);
+    static uint32_t prev; static unsigned nlog, first;
+    if (!first) { first = 1; w64_log("[wgi] Gamepad GetCurrentReading first poll buttons=%#x", btn); }
+    if (btn != prev) { prev = btn;
+        if (__atomic_add_fetch(&nlog, 1, __ATOMIC_RELAXED) <= 200)
+            w64_log("[wgi] Gamepad reading buttons=%#x lt=%.2f rt=%.2f lx=%.2f ly=%.2f rx=%.2f ry=%.2f",
+                    btn, v[0], v[1], v[2], v[3], v[4], v[5]); }
+    RET(0);
+}
+static void wgi_Gamepad_GetButtonLabel_(CPU *c)   /* IGamepad2 slot 6 */
+{
+    static const struct { uint32_t btn, label; } map[] = {
+        { 0x0001, 3 }, { 0x0002, 4 }, { 0x0004, 9 }, { 0x0008, 10 },   /* Menu View A B */
+        { 0x0010, 11 }, { 0x0020, 12 }, { 0x0040, 5 }, { 0x0080, 6 },   /* X Y Up Down */
+        { 0x0100, 7 }, { 0x0200, 8 }, { 0x0400, 13 }, { 0x0800, 16 },   /* Left Right LB RB */
+        { 0x1000, 15 }, { 0x2000, 18 },                                 /* LS RS */
+    };
+    uint32_t label = 0;
+    for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
+        if (AU(1) == map[i].btn) label = map[i].label;
+    if (A(2)) wr32(A(2), label);
+    RET(0);
+}
+
+/* ---- RawGameController: 16 buttons, 6 axes, 1 eight-way switch ---- */
+static const uint16_t wgi_raw_bits[16] = {
+    0x1000, 0x2000, 0x4000, 0x8000,           /* A B X Y */
+    0x0100, 0x0200, 0x0020, 0x0010,           /* LB RB View Menu */
+    0x0040, 0x0080, 0, 0,                     /* LS RS LT(digital) RT(digital) */
+    0x0001, 0x0002, 0x0004, 0x0008,           /* DPad Up Down Left Right */
+};
+static const uint32_t wgi_raw_labels[16] = { 9, 10, 11, 12, 13, 16, 4, 3, 15, 18, 14, 17, 5, 6, 7, 8 };
+static void wgi_raw_count_(CPU *c, int32_t v) { if (A(1)) wr32(A(1), (uint32_t)v); RET(0); }
+static void wgi_get_AxisCount_(CPU *c) { wgi_raw_count_(c, 6); }
+static void wgi_get_ButtonCount_(CPU *c) { wgi_raw_count_(c, 16); }
+static void wgi_get_SwitchCount_(CPU *c) { wgi_raw_count_(c, 1); }
+static void wgi_get_HardwareProductId_(CPU *c) { if (A(1)) wr16(A(1), W64_PAD_PID); RET(0); }
+static void wgi_get_HardwareVendorId_(CPU *c) { if (A(1)) wr16(A(1), W64_PAD_VID); RET(0); }
+static void wgi_get_EmptyVector_(CPU *c)      /* ForceFeedbackMotors / SimpleHapticsControllers */
+{
+    if (!A(1)) RET(0x80004003u);
+    wgi_addref_obj(g_vec_empty);
+    wr64(A(1), (uint64_t)(uintptr_t)&g_vec_empty->ifaces[0]);
+    RET(0);
+}
+static void wgi_Raw_GetButtonLabel_(CPU *c)
+{
+    int32_t i = AI(1);
+    if (A(2)) wr32(A(2), i >= 0 && i < 16 ? wgi_raw_labels[i] : 0);
+    RET(0);
+}
+static void wgi_Raw_GetSwitchKind_(CPU *c) { if (A(2)) wr32(A(2), 2 /* EightWay */); RET(0); }
+static void wgi_Raw_GetCurrentReading_(CPU *c)
+{
+    /* (this, buttons_size, buttons, switches_size, switches, axes_size, axes, timestamp*) */
+    w64_pad_state_t p;
+    w64_xinput_snapshot(0, &p);
+    uint32_t nb = AU(1), ns = AU(3), na = AU(5);
+    uint8_t *buttons = AP(2);
+    int32_t *switches = AP(4);
+    double *axes = AP(6);
+    uint32_t mask = 0;
+    if (buttons) for (uint32_t i = 0; i < nb; i++) {
+        int down = 0;
+        if (i < 16) down = wgi_raw_bits[i] ? (p.buttons & wgi_raw_bits[i]) != 0
+                                           : (i == 10 ? p.lt > 30 : p.rt > 30);
+        buttons[i] = down ? 1 : 0;
+        if (down && i < 32) mask |= 1u << i;
+    }
+    if (switches) for (uint32_t i = 0; i < ns; i++) {
+        int up = !!(p.buttons & 0x1), dn = !!(p.buttons & 0x2), lf = !!(p.buttons & 0x4), rt = !!(p.buttons & 0x8);
+        switches[i] = up && rt ? 2 : up && lf ? 8 : dn && rt ? 4 : dn && lf ? 6 :
+                      up ? 1 : rt ? 3 : dn ? 5 : lf ? 7 : 0;
+    }
+    if (axes) {
+        double ax[6] = { 0.5 + clamp1(p.lx) * 0.5, 0.5 - clamp1(p.ly) * 0.5,
+                         0.5 + clamp1(p.rx) * 0.5, 0.5 - clamp1(p.ry) * 0.5,
+                         p.lt / 255.0, p.rt / 255.0 };
+        for (uint32_t i = 0; i < na; i++) axes[i] = i < 6 ? ax[i] : 0.5;
+    }
+    if (A(7)) wr64(A(7), w64_now_ns() / 1000);
+    static uint32_t prev; static unsigned nlog, first;
+    if (!first) { first = 1; w64_log("[wgi] RawGameController GetCurrentReading first poll (16 buttons/6 axes/1 switch, VID=%04x PID=%04x)", W64_PAD_VID, W64_PAD_PID); }
+    if (mask != prev) { prev = mask;
+        if (__atomic_add_fetch(&nlog, 1, __ATOMIC_RELAXED) <= 200)
+            w64_log("[wgi] Raw reading buttonMask=%#x lt=%u rt=%u", mask, p.lt, p.rt); }
+    RET(0);
+}
+static void wgi_get_NonRoamableId_(CPU *c)
+{
+    if (!A(1)) RET(0x80004003u);
+    wr64(A(1), make_hstring("\\\\?\\HID#VID_045E&PID_028E&IG_00#0001"));
+    RET(0);
+}
+static void wgi_get_DisplayName_(CPU *c)
+{
+    if (!A(1)) RET(0x80004003u);
+    wr64(A(1), make_hstring(W64_PAD_NAME));
+    RET(0);
+}
+
+/* ---- IGameController / battery ---- */
+static void wgi_get_Headset_(CPU *c) { if (A(1)) wr64(A(1), 0); RET(0); }
+static void wgi_get_IsWireless_(CPU *c) { if (A(1)) wr8(A(1), 0); RET(0); }
+static void wgi_get_User_(CPU *c) { if (A(1)) wr64(A(1), 0); RET(0); }
+static void wgi_TryGetBatteryReport_(CPU *c)
+{
+    static int logged;
+    if (!logged) { logged = 1; w64_log("[wgi] TryGetBatteryReport -> null (wired %s)", W64_PAD_NAME); }
+    if (A(1)) wr64(A(1), 0);
+    RET(0);
+}
+
+/* ---- IVectorView / IIterable / IIterator (1 item) ---- */
+static void wgi_vec_First_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (!A(1)) RET(0x80004003u);
+    wgi_obj_t *it = wgi_new_obj(K_ITERATOR, o ? o->item : ITEM_NONE, 0);
+    wr64(A(1), (uint64_t)(uintptr_t)&it->ifaces[0]);
+    RET(0);
+}
+static void wgi_vec_GetAt_(CPU *c)
+{
+    /* Dual-purpose slot 6: IVectorView::GetAt(index, out) and, when a QI for
+     * IIterable was accepted onto this same iface, IIterable::First(out).
+     * A pointer-sized first arg is First; a small index is GetAt. */
+    if (A(1) > 0x10000) { wgi_vec_First_(c); return; }
+    wgi_obj_t *o = wgi_self(c);
+    if (!A(2)) RET(0x80004003u);
+    wgi_obj_t *item = o ? wgi_item_obj(o->item) : NULL;
+    if (!item || AU(1) >= (uint32_t)wgi_count(o)) { wr64(A(2), 0); RET(0x8000000Bu); /* E_BOUNDS */ }
+    wgi_addref_obj(item);
+    wr64(A(2), (uint64_t)(uintptr_t)&item->ifaces[0]);
+    RET(0);
+}
+static void wgi_vec_get_Size_(CPU *c)
+{
+    if (A(1)) wr32(A(1), (uint32_t)wgi_count(wgi_self(c)));
+    RET(0);
+}
+static void wgi_vec_IndexOf_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    wgi_obj_t *item = o ? wgi_item_obj(o->item) : NULL;
+    int found = 0;
+    if (item) for (int i = 0; i < 6; i++)
+        if (A(1) == (uint64_t)(uintptr_t)&item->ifaces[i]) found = 1;
+    if (A(2)) wr32(A(2), 0);
+    if (A(3)) wr8(A(3), found ? 1 : 0);
+    RET(0);
+}
+static void wgi_vec_GetMany_(CPU *c)          /* (start, capacity, items, actual*) */
+{
+    wgi_obj_t *o = wgi_self(c);
+    wgi_obj_t *item = o ? wgi_item_obj(o->item) : NULL;
+    uint32_t n = (item && AU(1) == 0 && AU(2) > 0 && A(3)) ? 1 : 0;
+    if (n) { wgi_addref_obj(item); wr64(A(3), (uint64_t)(uintptr_t)&item->ifaces[0]); }
+    if (A(4)) wr32(A(4), n);
+    RET(0);
+}
+static void wgi_it_get_Current_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (!A(1)) RET(0x80004003u);
+    wgi_obj_t *item = o ? wgi_item_obj(o->item) : NULL;
+    if (!item || o->pos >= wgi_count(o)) { wr64(A(1), 0); RET(0x8000000Bu); }
+    wgi_addref_obj(item);
+    wr64(A(1), (uint64_t)(uintptr_t)&item->ifaces[0]);
+    RET(0);
+}
+static void wgi_it_get_HasCurrent_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (A(1)) wr8(A(1), o && o->pos < wgi_count(o) ? 1 : 0);
+    RET(0);
+}
+static void wgi_it_MoveNext_(CPU *c)
+{
+    wgi_obj_t *o = wgi_self(c);
+    if (o) o->pos++;
+    if (A(1)) wr8(A(1), o && o->pos < wgi_count(o) ? 1 : 0);
+    RET(0);
+}
+static void wgi_it_GetMany_(CPU *c)           /* (capacity, items, actual*) */
+{
+    wgi_obj_t *o = wgi_self(c);
+    wgi_obj_t *item = o ? wgi_item_obj(o->item) : NULL;
+    uint32_t n = 0;
+    if (item && o->pos < wgi_count(o) && AU(1) > 0 && A(2)) {
+        wgi_addref_obj(item);
+        wr64(A(2), (uint64_t)(uintptr_t)&item->ifaces[0]);
+        o->pos++;
+        n = 1;
+    }
+    if (A(3)) wr32(A(3), n);
+    RET(0);
+}
+
+static void wgi_init_vtables(void)
+{
+    uint64_t *all[] = { vt_gp_statics, vt_gp_statics2, vt_raw_statics, vt_factory, vt_gamepad,
+                        vt_gamepad2, vt_raw, vt_raw2, vt_controller, vt_battery, vt_vector,
+                        vt_iterable, vt_iterator };
+    for (unsigned t = 0; t < sizeof all / sizeof *all; t++) {
+        for (int i = 0; i < 48; i++) all[t][i] = w64_hostfn("WGI::stub", wgi_stub_);
+        all[t][0] = w64_hostfn("WGI::QueryInterface", wgi_QI_);
+        all[t][1] = w64_hostfn("WGI::AddRef", wgi_AddRef_);
+        all[t][2] = w64_hostfn("WGI::Release", wgi_Release_);
+        all[t][3] = w64_hostfn("WGI::GetIids", wgi_GetIids_);
+        all[t][4] = w64_hostfn("WGI::GetRuntimeClassName", wgi_GetRuntimeClassName_);
+        all[t][5] = w64_hostfn("WGI::GetTrustLevel", wgi_GetTrustLevel_);
+    }
+    /* IGamepadStatics: add/remove GamepadAdded, add/remove GamepadRemoved, get_Gamepads */
+    vt_gp_statics[6] = w64_hostfn("IGamepadStatics::add_GamepadAdded", wgi_add_GamepadAdded_);
+    vt_gp_statics[7] = w64_hostfn("IGamepadStatics::remove_GamepadAdded", wgi_remove_GamepadAdded_);
+    vt_gp_statics[8] = w64_hostfn("IGamepadStatics::add_GamepadRemoved", wgi_add_GamepadRemoved_);
+    vt_gp_statics[9] = w64_hostfn("IGamepadStatics::remove_GamepadRemoved", wgi_remove_GamepadRemoved_);
+    vt_gp_statics[10] = w64_hostfn("IGamepadStatics::get_Gamepads", wgi_get_Gamepads_);
+    vt_gp_statics2[6] = w64_hostfn("IGamepadStatics2::FromGameController", wgi_FromGameController_);
+    /* IRawGameControllerStatics: add/remove Added, add/remove Removed, get_RawGameControllers, FromGameController */
+    vt_raw_statics[6] = w64_hostfn("IRawGameControllerStatics::add_RawGameControllerAdded", wgi_add_RawGameControllerAdded_);
+    vt_raw_statics[7] = w64_hostfn("IRawGameControllerStatics::remove_RawGameControllerAdded", wgi_remove_RawGameControllerAdded_);
+    vt_raw_statics[8] = w64_hostfn("IRawGameControllerStatics::add_RawGameControllerRemoved", wgi_add_RawGameControllerRemoved_);
+    vt_raw_statics[9] = w64_hostfn("IRawGameControllerStatics::remove_RawGameControllerRemoved", wgi_remove_RawGameControllerRemoved_);
+    vt_raw_statics[10] = w64_hostfn("IRawGameControllerStatics::get_RawGameControllers", wgi_get_RawGameControllers_);
+    vt_raw_statics[11] = w64_hostfn("IRawGameControllerStatics::FromGameController", wgi_FromGameController_);
+    vt_factory[6] = w64_hostfn("IActivationFactory::ActivateInstance", wgi_ActivateInstance_);
+    /* IGamepad: get_Vibration, put_Vibration, GetCurrentReading */
+    vt_gamepad[6] = w64_hostfn("IGamepad::get_Vibration", wgi_get_Vibration_);
+    vt_gamepad[7] = w64_hostfn("IGamepad::put_Vibration", wgi_put_Vibration_);
+    vt_gamepad[8] = w64_hostfn("IGamepad::GetCurrentReading", wgi_Gamepad_GetCurrentReading_);
+    vt_gamepad2[6] = w64_hostfn("IGamepad2::GetButtonLabel", wgi_Gamepad_GetButtonLabel_);
+    /* IRawGameController: AxisCount, ButtonCount, ForceFeedbackMotors, HardwareProductId,
+     * HardwareVendorId, SwitchCount, GetButtonLabel, GetCurrentReading, GetSwitchKind */
+    vt_raw[6] = w64_hostfn("IRawGameController::get_AxisCount", wgi_get_AxisCount_);
+    vt_raw[7] = w64_hostfn("IRawGameController::get_ButtonCount", wgi_get_ButtonCount_);
+    vt_raw[8] = w64_hostfn("IRawGameController::get_ForceFeedbackMotors", wgi_get_EmptyVector_);
+    vt_raw[9] = w64_hostfn("IRawGameController::get_HardwareProductId", wgi_get_HardwareProductId_);
+    vt_raw[10] = w64_hostfn("IRawGameController::get_HardwareVendorId", wgi_get_HardwareVendorId_);
+    vt_raw[11] = w64_hostfn("IRawGameController::get_SwitchCount", wgi_get_SwitchCount_);
+    vt_raw[12] = w64_hostfn("IRawGameController::GetButtonLabel", wgi_Raw_GetButtonLabel_);
+    vt_raw[13] = w64_hostfn("IRawGameController::GetCurrentReading", wgi_Raw_GetCurrentReading_);
+    vt_raw[14] = w64_hostfn("IRawGameController::GetSwitchKind", wgi_Raw_GetSwitchKind_);
+    /* IRawGameController2: SimpleHapticsControllers, NonRoamableId, DisplayName */
+    vt_raw2[6] = w64_hostfn("IRawGameController2::get_SimpleHapticsControllers", wgi_get_EmptyVector_);
+    vt_raw2[7] = w64_hostfn("IRawGameController2::get_NonRoamableId", wgi_get_NonRoamableId_);
+    vt_raw2[8] = w64_hostfn("IRawGameController2::get_DisplayName", wgi_get_DisplayName_);
+    /* IGameController: HeadsetConnected/Disconnected/UserChanged add+remove, Headset, IsWireless, User */
+    vt_controller[6] = w64_hostfn("IGameController::add_HeadsetConnected", wgi_add_HeadsetConnected_);
+    vt_controller[7] = w64_hostfn("IGameController::remove_HeadsetConnected", wgi_remove_HeadsetConnected_);
+    vt_controller[8] = w64_hostfn("IGameController::add_HeadsetDisconnected", wgi_add_HeadsetDisconnected_);
+    vt_controller[9] = w64_hostfn("IGameController::remove_HeadsetDisconnected", wgi_remove_HeadsetDisconnected_);
+    vt_controller[10] = w64_hostfn("IGameController::add_UserChanged", wgi_add_UserChanged_);
+    vt_controller[11] = w64_hostfn("IGameController::remove_UserChanged", wgi_remove_UserChanged_);
+    vt_controller[12] = w64_hostfn("IGameController::get_Headset", wgi_get_Headset_);
+    vt_controller[13] = w64_hostfn("IGameController::get_IsWireless", wgi_get_IsWireless_);
+    vt_controller[14] = w64_hostfn("IGameController::get_User", wgi_get_User_);
+    vt_battery[6] = w64_hostfn("IGameControllerBatteryInfo::TryGetBatteryReport", wgi_TryGetBatteryReport_);
+    /* IVectorView: GetAt, get_Size, IndexOf, GetMany. IIterable: First. IIterator: Current, HasCurrent, MoveNext, GetMany */
+    vt_vector[6] = w64_hostfn("IVectorView::GetAt", wgi_vec_GetAt_);
+    vt_vector[7] = w64_hostfn("IVectorView::get_Size", wgi_vec_get_Size_);
+    vt_vector[8] = w64_hostfn("IVectorView::IndexOf", wgi_vec_IndexOf_);
+    vt_vector[9] = w64_hostfn("IVectorView::GetMany", wgi_vec_GetMany_);
+    vt_iterable[6] = w64_hostfn("IIterable::First", wgi_vec_First_);
+    vt_iterator[6] = w64_hostfn("IIterator::get_Current", wgi_it_get_Current_);
+    vt_iterator[7] = w64_hostfn("IIterator::get_HasCurrent", wgi_it_get_HasCurrent_);
+    vt_iterator[8] = w64_hostfn("IIterator::MoveNext", wgi_it_MoveNext_);
+    vt_iterator[9] = w64_hostfn("IIterator::GetMany", wgi_it_GetMany_);
+
+    g_gp_statics = wgi_new_obj(K_GP_STATICS, ITEM_GAMEPAD, 1);
+    g_raw_statics = wgi_new_obj(K_RAW_STATICS, ITEM_RAW, 1);
+    g_gamepad = wgi_new_obj(K_GAMEPAD, ITEM_GAMEPAD, 1);
+    g_raw = wgi_new_obj(K_RAW, ITEM_RAW, 1);
+    g_vec_gamepad = wgi_new_obj(K_VECTOR, ITEM_GAMEPAD, 1);
+    g_vec_raw = wgi_new_obj(K_VECTOR, ITEM_RAW, 1);
+    g_vec_empty = wgi_new_obj(K_VECTOR, ITEM_NONE, 1);
+}
+static void wgi_ensure(void) { pthread_once(&g_wgi_once, wgi_init_vtables); }
+
+static void RoInitialize_(CPU *c)
+{
+    static int logged;
+    if (!logged) { logged = 1; w64_log("[wgi] RoInitialize(type=%u) -> S_OK", AU(0)); }
+    RET(0);
+}
 static void RoUninitialize_(CPU *c) { RETV(); }
-static void RoNotReg_(CPU *c) { if (A(2)) wr64(A(2), 0); RET(0x80040154u); } /* REGDB_E_CLASSNOTREG */
-static void RoActivateInstance_(CPU *c) { if (A(1)) wr64(A(1), 0); RET(0x80040154u); }
+static void RoGetActivationFactory_(CPU *c)
+{
+    char cls[128], gs[48];
+    hstr_to_utf8(A(0), cls, sizeof cls);
+    guid_str(AP(1), gs, sizeof gs);
+    if (!A(2)) RET(0x80004003u);
+    wr64(A(2), 0);
+    wgi_ensure();
+    wgi_obj_t *statics = NULL;
+    if (!strcmp(cls, "Windows.Gaming.Input.Gamepad")) statics = g_gp_statics;
+    else if (!strcmp(cls, "Windows.Gaming.Input.RawGameController")) statics = g_raw_statics;
+    if (!statics) {
+        static unsigned n;
+        if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 40)
+            w64_log("[wgi] RoGetActivationFactory '%s' iid=%s -> REGDB_E_CLASSNOTREG", cls, gs);
+        RET(0x80040154u);
+    }
+    int known;
+    int idx = wgi_qi_index(statics, AP(1), &known);
+    w64_log("[wgi] RoGetActivationFactory '%s' iid=%s -> %s iface %d%s", cls, gs,
+            wgi_kind_name(statics), idx, known ? "" : " (unknown iid, accepted)");
+    wgi_addref_obj(statics);
+    wr64(A(2), (uint64_t)(uintptr_t)&statics->ifaces[idx]);
+    RET(0);
+}
+static void RoActivateInstance_(CPU *c)
+{
+    char cls[128];
+    hstr_to_utf8(A(0), cls, sizeof cls);
+    if (!A(1)) RET(0x80004003u);
+    wr64(A(1), 0);
+    wgi_ensure();
+    wgi_obj_t *item = NULL;
+    if (!strcmp(cls, "Windows.Gaming.Input.Gamepad")) item = g_gamepad;
+    else if (!strcmp(cls, "Windows.Gaming.Input.RawGameController")) item = g_raw;
+    if (!item) {
+        static unsigned n;
+        if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 40)
+            w64_log("[wgi] RoActivateInstance '%s' -> REGDB_E_CLASSNOTREG", cls);
+        RET(0x80040154u);
+    }
+    /* Real WGI classes have no default ctor; returning the one connected
+     * controller is strictly more useful if the game activates directly. */
+    w64_log("[wgi] RoActivateInstance '%s' -> %s (%s VID=%04x PID=%04x)",
+            cls, wgi_kind_name(item), W64_PAD_NAME, W64_PAD_VID, W64_PAD_PID);
+    wgi_addref_obj(item);
+    wr64(A(1), (uint64_t)(uintptr_t)&item->ifaces[0]);
+    RET(0);
+}
 static void WindowsCreateString_(CPU *c)
 {
     const uint16_t *src = A(0) ? AW(0) : NULL;
@@ -274,6 +971,51 @@ static void WindowsCompareStringOrdinal_(CPU *c)
     }
     if (!cmp && la != lb) cmp = la < lb ? -1 : 1;
     if (A(2)) wr32(A(2), (uint32_t)cmp);
+    RET(0);
+}
+
+
+static void WindowsGetStringLen_(CPU *c)
+{
+    w64_hstr_t *h = (w64_hstr_t *)AP(0);
+    RET(h ? h->len : 0);
+}
+static void WindowsIsStringEmpty_(CPU *c)
+{
+    w64_hstr_t *h = (w64_hstr_t *)AP(0);
+    RET(!h || !h->len ? 1 : 0);
+}
+static void WindowsStringHasEmbeddedNull_(CPU *c)
+{
+    w64_hstr_t *h = (w64_hstr_t *)AP(0);
+    int has = 0;
+    if (h && h->ptr) for (uint32_t i = 0; i < h->len; i++) if (!h->ptr[i]) has = 1;
+    if (A(1)) wr8(A(1), has ? 1 : 0);
+    RET(0);
+}
+static void WindowsPreallocateStringBuffer_(CPU *c)  /* (length, wchar** buffer, HSTRING* out) */
+{
+    uint32_t len = AU(0);
+    if (!A(1) || !A(2)) RET(0x80070057u);
+    w64_hstr_t *h = malloc(sizeof(w64_hstr_t) + ((size_t)len + 1) * 2);
+    uint16_t *buf = (uint16_t *)(h + 1);
+    memset(buf, 0, ((size_t)len + 1) * 2);
+    h->len = len; h->flags = 1; h->ptr = buf;
+    wr64(A(1), (uint64_t)(uintptr_t)buf);
+    wr64(A(2), (uint64_t)(uintptr_t)h);
+    RET(0);
+}
+static void WindowsPromoteStringBuffer_(CPU *c)      /* (buffer, HSTRING* out) */
+{
+    if (!A(0) || !A(1)) RET(0x80070057u);
+    w64_hstr_t *h = ((w64_hstr_t *)AP(0)) - 1;
+    h->flags = 1;
+    wr64(A(1), (uint64_t)(uintptr_t)h);
+    RET(0);
+}
+static void WindowsDeleteStringBuffer_(CPU *c)
+{
+    if (A(0)) free(((w64_hstr_t *)AP(0)) - 1);
     RET(0);
 }
 
@@ -352,7 +1094,7 @@ static const w64_export_t more_exports[] = {
     { "api-ms-win-core-winrt-error-l1-1-0.dll", "RoSetErrorReportingFlags", ret0 },
     { "api-ms-win-core-winrt-l1-1-0.dll", "RoInitialize", RoInitialize_ },
     { "api-ms-win-core-winrt-l1-1-0.dll", "RoUninitialize", RoUninitialize_ },
-    { "api-ms-win-core-winrt-l1-1-0.dll", "RoGetActivationFactory", RoNotReg_ },
+    { "api-ms-win-core-winrt-l1-1-0.dll", "RoGetActivationFactory", RoGetActivationFactory_ },
     { "api-ms-win-core-winrt-l1-1-0.dll", "RoActivateInstance", RoActivateInstance_ },
     { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsCreateString", WindowsCreateString_ },
     { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsCreateStringReference", WindowsCreateStringReference_ },
@@ -360,9 +1102,15 @@ static const w64_export_t more_exports[] = {
     { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsDuplicateString", WindowsDuplicateString_ },
     { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsGetStringRawBuffer", WindowsGetStringRawBuffer_ },
     { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsCompareStringOrdinal", WindowsCompareStringOrdinal_ },
+    { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsGetStringLen", WindowsGetStringLen_ },
+    { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsIsStringEmpty", WindowsIsStringEmpty_ },
+    { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsStringHasEmbeddedNull", WindowsStringHasEmbeddedNull_ },
+    { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsPreallocateStringBuffer", WindowsPreallocateStringBuffer_ },
+    { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsPromoteStringBuffer", WindowsPromoteStringBuffer_ },
+    { "api-ms-win-core-winrt-string-l1-1-0.dll", "WindowsDeleteStringBuffer", WindowsDeleteStringBuffer_ },
     { "combase.dll", "RoInitialize", RoInitialize_ },
     { "combase.dll", "RoUninitialize", RoUninitialize_ },
-    { "combase.dll", "RoGetActivationFactory", RoNotReg_ },
+    { "combase.dll", "RoGetActivationFactory", RoGetActivationFactory_ },
     { "combase.dll", "RoActivateInstance", RoActivateInstance_ },
     { "combase.dll", "WindowsCreateString", WindowsCreateString_ },
     { "combase.dll", "WindowsCreateStringReference", WindowsCreateStringReference_ },
@@ -370,6 +1118,12 @@ static const w64_export_t more_exports[] = {
     { "combase.dll", "WindowsDuplicateString", WindowsDuplicateString_ },
     { "combase.dll", "WindowsGetStringRawBuffer", WindowsGetStringRawBuffer_ },
     { "combase.dll", "WindowsCompareStringOrdinal", WindowsCompareStringOrdinal_ },
+    { "combase.dll", "WindowsGetStringLen", WindowsGetStringLen_ },
+    { "combase.dll", "WindowsIsStringEmpty", WindowsIsStringEmpty_ },
+    { "combase.dll", "WindowsStringHasEmbeddedNull", WindowsStringHasEmbeddedNull_ },
+    { "combase.dll", "WindowsPreallocateStringBuffer", WindowsPreallocateStringBuffer_ },
+    { "combase.dll", "WindowsPromoteStringBuffer", WindowsPromoteStringBuffer_ },
+    { "combase.dll", "WindowsDeleteStringBuffer", WindowsDeleteStringBuffer_ },
     { "d3d11.dll", "D3D11On12CreateDevice", OleNotImpl_ },
     { "d3d12.dll", "#101", D3D12CreateDevice_ },
     { "d3d12.dll", "D3D12CreateDevice", D3D12CreateDevice_ },

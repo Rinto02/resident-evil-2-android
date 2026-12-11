@@ -11,9 +11,13 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * Shadow of the Tomb Raider touch gamepad overlay driving XInput pad 0 + right-side drag look (SottrActivity.native*).
- * Includes D-Pad quick-weapon shortcuts (Up/Down/Left/Right), Aim (LT), Fire (RT), Reload (X),
- * Inventory (Y), Interact (A), Cancel/Quick-Turn (B), Run (LB), Sub-Weapon (RB), Map (Back), Pause (Start).
+ * Shadow of the Tomb Raider touch gamepad overlay: an Xbox-layout pad
+ * (A bottom/green, B right/red, X left/blue, Y top/yellow, LB/RB, LT/RT,
+ * View/Menu) driving XInput pad 0 + Windows.Gaming.Input, which the native
+ * side identifies as an original Xbox controller (VID 045E/PID 028E), plus
+ * right-side drag look (SottrActivity.native*). Every button is also
+ * mirrored to a keyboard key (see KEY_MAP) so early dialogs that only poll
+ * keyboard (profile-create Enter=YES/Esc=NO) register any tap.
  */
 public class PadView extends View {
     static final int DPAD_UP = 0x1, DPAD_DOWN = 0x2, DPAD_LEFT = 0x4, DPAD_RIGHT = 0x8;
@@ -23,15 +27,22 @@ public class PadView extends View {
 
     private static final class Btn {
         final String label; final int bits; final RectF r = new RectF(); final boolean round;
-        Btn(String label, int bits, boolean round) { this.label = label; this.bits = bits; this.round = round; }
+        final int color; // Xbox face-button color, 0 = neutral dark
+        Btn(String label, int bits, boolean round) { this(label, bits, round, 0); }
+        Btn(String label, int bits, boolean round, int color) {
+            this.label = label; this.bits = bits; this.round = round; this.color = color;
+        }
     }
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
             text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Btn[] btns = {
-        new Btn("A", A, true), new Btn("B", B, true), new Btn("X", X, true), new Btn("Y", Y, true),
+        new Btn("A", A, true, Color.rgb(16, 124, 16)),   // Xbox green
+        new Btn("B", B, true, Color.rgb(196, 43, 28)),   // Xbox red
+        new Btn("X", X, true, Color.rgb(0, 103, 192)),   // Xbox blue
+        new Btn("Y", Y, true, Color.rgb(247, 185, 0)),   // Xbox yellow
         new Btn("LB", LB, false), new Btn("RB", RB, false), new Btn("LT", LT, false), new Btn("RT", RT, false),
-        new Btn("Map", BACK, false), new Btn("Start", START, false),
+        new Btn("View", BACK, false), new Btn("Menu", START, false),
         new Btn("LS", LS, true), new Btn("RS", RS, true),
         new Btn("↑", DPAD_UP, false), new Btn("↓", DPAD_DOWN, false),
         new Btn("←", DPAD_LEFT, false), new Btn("→", DPAD_RIGHT, false),
@@ -107,8 +118,8 @@ public class PadView extends View {
         btns[6].r.set(u * 0.5f, h - u * 7.6f, u * 0.5f + sw, h - u * 7.6f + sh);         // LT (Aim)
         btns[5].r.set(w - u * 0.5f - sw, h - u * 6.4f, w - u * 0.5f, h - u * 6.4f + sh); // RB
         btns[7].r.set(w - u * 0.5f - sw, h - u * 7.6f, w - u * 0.5f, h - u * 7.6f + sh); // RT (Fire)
-        btns[8].r.set(w / 2f - u * 2.5f, u * 0.4f, w / 2f - u * 0.35f, u * 1.2f);        // Back (Map)
-        btns[9].r.set(w / 2f + u * 0.35f, u * 0.4f, w / 2f + u * 2.5f, u * 1.2f);        // Start
+        btns[8].r.set(w / 2f - u * 2.5f, u * 0.4f, w / 2f - u * 0.35f, u * 1.2f);        // View (Back/Map)
+        btns[9].r.set(w / 2f + u * 0.35f, u * 0.4f, w / 2f + u * 2.5f, u * 1.2f);        // Menu (Start)
         float sb = u * 0.52f;
         btns[10].r.set(stickCx + stickR * 1.25f - sb, stickCy + stickR * 0.85f - sb, stickCx + stickR * 1.25f + sb, stickCy + stickR * 0.85f + sb);
         /* Dedicated Right Analog Stick (camera look) between D-Pad and face buttons */
@@ -145,7 +156,11 @@ public class PadView extends View {
         cv.drawCircle(rStickCx + rx * rStickR, rStickCy - ry * rStickR, rStickR * 0.4f, fill);
         for (Btn b : btns) {
             boolean down = (held & b.bits) != 0;
-            fill.setColor(down ? Color.argb(175, 218, 56, 58) : Color.argb(75, 0, 0, 0));
+            if (b.color != 0) {
+                fill.setColor(Color.argb(down ? 235 : 165, Color.red(b.color), Color.green(b.color), Color.blue(b.color)));
+            } else {
+                fill.setColor(down ? Color.argb(175, 218, 56, 58) : Color.argb(75, 0, 0, 0));
+            }
             if (b.round) { cv.drawOval(b.r, fill); cv.drawOval(b.r, stroke); }
             else { cv.drawRoundRect(b.r, 14, 14, fill); cv.drawRoundRect(b.r, 14, 14, stroke); }
             cv.drawText(b.label, b.r.centerX(), b.r.centerY() + text.getTextSize() / 3, text);
@@ -155,15 +170,18 @@ public class PadView extends View {
     private int hit(float x, float y) {
         if (toggle.contains(x, y)) return -3;
         if (!shown) return -2;
+        /* Buttons BEFORE stick zones: the generous stick capture radii used
+         * to steal face/shoulder/LS/RS taps near the sticks (device log
+         * showed only RS/RB registering at the profile dialog). */
+        for (int i = 0; i < btns.length; i++) {
+            RectF r = new RectF(btns[i].r);
+            r.inset(-r.width() * 0.22f, -r.height() * 0.22f);
+            if (r.contains(x, y)) return i;
+        }
         float dx = x - stickCx, dy = y - stickCy;
         if (dx * dx + dy * dy < stickR * stickR * 2.1f) return -1;
         float rdx = x - rStickCx, rdy = y - rStickCy;
         if (rdx * rdx + rdy * rdy < rStickR * rStickR * 1.9f) return -4;
-        for (int i = 0; i < btns.length; i++) {
-            RectF r = new RectF(btns[i].r);
-            r.inset(-r.width() * 0.14f, -r.height() * 0.14f);
-            if (r.contains(x, y)) return i;
-        }
         return -2;
     }
 
@@ -229,21 +247,33 @@ public class PadView extends View {
     private void release() { owner.clear(); held = 0; lx = ly = rx = ry = 0; send(); }
 
     /* SOTTR's early dialogs (profile create YES/NO) prompt for keyboard
-     * Enter/Esc and do not poll XInput yet, so mirror menu buttons as
-     * keyboard keys too: A/Start=Enter, B=Esc, D-Pad=arrows. XInput state
-     * is still sent unchanged for gameplay. */
+     * Enter/Esc and may not poll the pad yet, so mirror EVERY pad button
+     * as a keyboard key too, so any tap registers somewhere (nativeKey is
+     * logged natively): A/Menu=Enter, B=Esc, D-Pad=arrows, X=R, Y=Tab,
+     * LB=Q, RB=E, LS=Shift, RS=C, View=M (map), LT=V, RT=F. XInput/WGI
+     * state is still sent unchanged for gameplay. */
     private static final int[][] KEY_MAP = {
         {A, 0x0D}, {START, 0x0D}, {B, 0x1B},
         {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
+        {X, 0x52}, {Y, 0x09}, {LB, 0x51}, {RB, 0x45},
+        {LS, 0x10}, {RS, 0x43}, {BACK, 0x4D}, {LT, 0x56}, {RT, 0x46},
     };
     private void send() {
-        int changed = held ^ prevHeld;
-        if (changed != 0) {
-            for (int[] m : KEY_MAP) {
-                if ((changed & m[0]) != 0) {
-                    /* A and Start share Enter: only release when both are up. */
-                    boolean down = (held & m[0]) != 0;
-                    if (m[1] == 0x0D) down = (held & (A | START)) != 0;
+        if (held != prevHeld) {
+            /* Per-VK edge: A and Menu share Enter, so a VK is down while
+             * any button mapped to it is held; send only on VK transitions. */
+            for (int i = 0; i < KEY_MAP.length; i++) {
+                int[] m = KEY_MAP[i];
+                boolean dup = false;
+                for (int j = 0; j < i; j++) if (KEY_MAP[j][1] == m[1]) dup = true;
+                if (dup) continue; // shared VK (Enter) handled by first entry
+                boolean down = false, wasDown = false;
+                for (int[] n : KEY_MAP) {
+                    if (n[1] != m[1]) continue;
+                    if ((held & n[0]) != 0) down = true;
+                    if ((prevHeld & n[0]) != 0) wasDown = true;
+                }
+                if (down != wasDown) {
                     try { SottrActivity.nativeKey(m[1], down); } catch (Throwable ignored) { }
                 }
             }

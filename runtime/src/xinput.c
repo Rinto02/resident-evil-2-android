@@ -84,6 +84,7 @@ static void XInputGetCapabilities_(CPU *c)
 {
     uint32_t i = AU(0);
     if (i > 3 || !g_pads[i].connected) RET(ERROR_DEVICE_NOT_CONNECTED);
+    { static int logged; if (!logged) { logged = 1; w64_log("[xinput] GetCapabilities pad %u connected=1", i); } }
     uint64_t s = A(2);
     memset((void *)(uintptr_t)s, 0, 20);
     wr8(s, 1 /* XINPUT_DEVTYPE_GAMEPAD */); wr8(s + 1, 1 /* GAMEPAD */);
@@ -93,7 +94,31 @@ static void XInputGetCapabilities_(CPU *c)
     RET(0);
 }
 static void XInputEnable_(CPU *c) { RETV(); }
-static void XInputGetKeystroke_(CPU *c) { uint32_t i = AU(0); RET(i <= 3 && g_pads[i].connected ? ERROR_EMPTY_ : ERROR_DEVICE_NOT_CONNECTED); }
+/* XInputGetKeystroke(idx, reserved, XINPUT_KEYSTROKE* {u16 VirtualKey, wchar Unicode, u16 Flags,
+ * u8 UserIndex, u8 HidCode}): report queued button presses as VK_PAD_* so games that poll
+ * keystrokes instead of GetState still see A/B/X/Y. */
+static uint16_t g_ks_queue[64]; static int g_ks_h, g_ks_n; static uint16_t g_ks_prev;
+static void ks_push(uint16_t vk) { if (g_ks_n < 64) { g_ks_queue[(g_ks_h + g_ks_n) % 64] = vk; g_ks_n++; } }
+static void XInputGetKeystroke_(CPU *c) {
+    uint32_t i = AU(0);
+    if (i > 3 || !g_pads[i].connected) RET(ERROR_DEVICE_NOT_CONNECTED);
+    pthread_mutex_lock(&g_mu);
+    uint16_t b = hold(&g_pads[i]);
+    uint16_t pressed = (uint16_t)(b & ~g_ks_prev); g_ks_prev = b;
+    static const struct { uint16_t bit, vk; } map[] = {
+        {0x1000,0x5800},{0x2000,0x5801},{0x4000,0x5802},{0x8000,0x5803}, /* A B X Y */
+        {0x0100,0x5804},{0x0200,0x5805},{0x0010,0x5814},{0x0020,0x5815}, /* LB RB START BACK */
+        {0x0001,0x5810},{0x0002,0x5811},{0x0004,0x5812},{0x0008,0x5813}, /* DPAD */
+        {0x0040,0x5816},{0x0080,0x5817} };
+    for (unsigned k = 0; k < sizeof map / sizeof *map; k++) if (pressed & map[k].bit) ks_push(map[k].vk);
+    if (!g_ks_n) { pthread_mutex_unlock(&g_mu); RET(ERROR_EMPTY_); }
+    uint16_t vk = g_ks_queue[g_ks_h]; g_ks_h = (g_ks_h + 1) % 64; g_ks_n--;
+    pthread_mutex_unlock(&g_mu);
+    uint64_t s = A(2);
+    if (s) { memset((void *)(uintptr_t)s, 0, 8); wr16(s, vk); wr16(s + 4, 1 /* XINPUT_KEYSTROKE_KEYDOWN */); wr8(s + 6, (uint8_t)i); }
+    w64_log("[xinput] keystroke vk=%#x", vk);
+    RET(0);
+}
 /* XINPUT_BATTERY_INFORMATION: type 0 (WIRED 1), level 1 (FULL 3) */
 static void XInputGetBatteryInformation_(CPU *c) { uint32_t i = AU(0); if (i > 3 || !g_pads[i].connected) RET(ERROR_DEVICE_NOT_CONNECTED); wr8(A(2), 1); wr8(A(2) + 1, 3); RET(0); }
 

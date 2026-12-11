@@ -34,6 +34,7 @@ typedef struct {
     int used; uint64_t hwnd; wclass_t *cls; uint64_t wndproc, user, id, parent;
     uint32_t style, exstyle, owner_tid; int x, y, w, h, visible, shown_once;
     char title[128];
+    uint32_t seq;
     uint8_t extra[256];
 } wnd_t;
 static wclass_t g_cls[64]; static int g_ncls;
@@ -51,7 +52,19 @@ static wnd_t *wnd(uint64_t h)
     uint64_t i = (h - HWND_BASE) / 16;
     return i < 64 && g_wnd[i].used ? &g_wnd[i] : NULL;
 }
-uint64_t w64_user32_main_window(void) { for (int i = 0; i < 64; i++) if (g_wnd[i].used && !g_wnd[i].parent) return g_wnd[i].hwnd; return 0; }
+static uint32_t g_wnd_seq;
+uint64_t w64_user32_main_window(void) {
+    /* Latest top-level window wins: SOTTR creates the NxApp launcher window first,
+     * then reuses the class for the game window. Returning the first window sent
+     * all host input to the (dead) launcher window/thread, so Enter/A at the
+     * profile dialog never reached the game. Prefer visible, then newest. */
+    uint64_t best = 0; uint32_t bs = 0; int bv = -1;
+    for (int i = 0; i < 64; i++) if (g_wnd[i].used && !g_wnd[i].parent) {
+        int v = g_wnd[i].visible ? 1 : 0;
+        if (v > bv || (v == bv && g_wnd[i].seq >= bs)) { bv = v; bs = g_wnd[i].seq; best = g_wnd[i].hwnd; }
+    }
+    return best;
+}
 
 static wclass_t *class_find(uint64_t name, int wide)
 {
@@ -151,7 +164,7 @@ static void create_window(CPU *c, int wide)
     if (i == 64) { pthread_mutex_unlock(&g_wmu2); RET(0); }
     wnd_t *wn = &g_wnd[i];
     memset(wn, 0, sizeof *wn);
-    wn->used = 1; wn->hwnd = HWND_BASE + 16 * (uint64_t)i; wn->cls = cls;
+    wn->used = 1; wn->hwnd = HWND_BASE + 16 * (uint64_t)i; wn->cls = cls; wn->seq = ++g_wnd_seq;
     wn->wndproc = cls ? cls->wndproc : 0; wn->style = style; wn->exstyle = exs;
     wn->owner_tid = (uint32_t)w64_thread_id();
     if (!parent && !g_ui_tid) g_ui_tid = wn->owner_tid;
@@ -219,7 +232,9 @@ static void DestroyWindow_(CPU *c)
     if (!w) RET(0);
     call_proc(c, w, 0x0002 /* WM_DESTROY */, 0, 0);
     call_proc(c, w, 0x0082 /* WM_NCDESTROY */, 0, 0);
-    w->used = 0;
+    if (g_focus == w->hwnd) g_focus = 0;
+    w->used = 0; w->visible = 0;
+    if (!g_focus) g_focus = w64_user32_main_window();
     RET(1);
 }
 static void DefWindowProcW_(CPU *c)
@@ -385,8 +400,10 @@ static void q_post(uint64_t hwnd, uint32_t msg, uint64_t wp, uint64_t lp) { q_po
 static uint16_t g_ptr_btns;
 void w64_user32_post_input(uint32_t msg, uint64_t wp, uint64_t lp)
 {
-    uint64_t h = g_focus ? g_focus : w64_user32_main_window();
+    uint64_t h = w64_user32_main_window();
+    if (!h) h = g_focus;
     if (!h) return;
+    g_focus = h;
     q_post(h, msg, wp, lp);
     uint32_t pmsg = 0;
     uint16_t btn = 0;
@@ -852,10 +869,23 @@ static void SystemParametersInfoW_(CPU *c)
 
 /* ------------------------------------------------------------------ keyboard / mouse state */
 static uint8_t g_keys[256];
-void w64_user32_key_state(int vk, int down) { if (vk >= 0 && vk < 256) g_keys[vk] = down ? 0x80 : 0; }
+static uint64_t g_key_hold_until[256];   /* ns; short touch taps must survive until next poll */
+static uint8_t g_key_pressed[256];       /* pressed since last GetAsyncKeyState (bit 0) */
+void w64_user32_key_state(int vk, int down) {
+    if (vk < 0 || vk >= 256) return;
+    if (down) { g_keys[vk] = 0x80; g_key_pressed[vk] = 1; g_key_hold_until[vk] = 0; }
+    else if (g_keys[vk]) g_key_hold_until[vk] = w64_now_ns() + 300ull * 1000000ull; /* hold 300ms */
+}
+static int key_down_now(int vk) {
+    if (!g_keys[vk]) return 0;
+    if (g_key_hold_until[vk] && w64_now_ns() > g_key_hold_until[vk]) { g_keys[vk] = 0; g_key_hold_until[vk] = 0; return 0; }
+    return 1;
+}
 void w64_user32_mouse_pos(int x, int y) { g_mx = x; g_my = y; }
-static void GetKeyState_(CPU *c) { int vk = AI(0) & 0xFF; RET((uint16_t)(g_keys[vk] ? 0xFF80 : 0)); }
-static void GetAsyncKeyState_(CPU *c) { int vk = AI(0) & 0xFF; RET((uint16_t)(g_keys[vk] ? 0x8000 : 0)); }
+static void GetKeyState_(CPU *c) { int vk = AI(0) & 0xFF; RET((uint16_t)(key_down_now(vk) ? 0xFF80 : 0)); }
+static void GetAsyncKeyState_(CPU *c) { int vk = AI(0) & 0xFF;
+    uint16_t r = (uint16_t)((key_down_now(vk) ? 0x8000 : 0) | (g_key_pressed[vk] ? 1 : 0));
+    g_key_pressed[vk] = 0; RET(r); }
 static void GetCursorPos_(CPU *c) { int32_t *p = AP(0); p[0] = g_mx; p[1] = g_my; RET(1); }
 static void SetCursorPos_(CPU *c) { g_mx = AI(0); g_my = AI(1); RET(1); }
 /* Cursor state as the game sets it (ShowCursor count, SetCursor(NULL), ClipCursor): the Android
@@ -978,7 +1008,7 @@ static void GetKeyNameTextW_(CPU *c)
     utf8_to_w16(n, (uint16_t *)AP(1), AI(2));
     RET(w16len((const uint16_t *)AP(1)));
 }
-static void GetKeyboardState_(CPU *c) { memcpy(AP(0), g_keys, 256); RET(1); }
+static void GetKeyboardState_(CPU *c) { for (int i = 0; i < 256; i++) key_down_now(i); memcpy(AP(0), g_keys, 256); RET(1); }
 
 /* ------------------------------------------------------------------ raw input */
 /* The platform layer reports mouse motion/buttons and keys; each becomes a RAWINPUT record and a
@@ -1374,6 +1404,8 @@ void w64_user32_click(int x, int y)
 }
 void w64_user32_key(int vk, int down)
 {
+    w64_log("[input] key vk=%#x down=%d -> main=%#llx focus=%#llx", vk, down,
+            (unsigned long long)w64_user32_main_window(), (unsigned long long)g_focus);
     w64_user32_key_state(vk, down);
     w64_user32_raw_key(vk, down);
     uint64_t lp = 1 | ((uint64_t)(vk_to_sc(vk) & 0xFF) << 16) | ((vk_to_sc(vk) & 0xE000) ? (1ull << 24) : 0) | (down ? 0 : (3ull << 30));

@@ -27,7 +27,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 
 /**
- * Runs Resident Evil 2 / Biohazard RE:2 via Clean-Room Cranelift Lazy JIT:
+ * Runs Shadow of the Tomb Raider via Clean-Room Cranelift Lazy JIT:
  * SDL3 hosts the Vulkan surface, input and audio; libmain.so hosts the Win64 runtime,
  * Cranelift ARM64 JIT, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK Native.
  */

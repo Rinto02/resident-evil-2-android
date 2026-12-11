@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="docs/icon_512.png" width="128" alt="Resident Evil 2 Android Icon" />
+  <img src="docs/icon_512.png" width="128" alt="Shadow of the Tomb Raider Android Icon" />
 </p>
 
-# Resident Evil 2 — Android ARM64 (Clean-Room Lazy JIT & Self-Build AOT)
+# Shadow of the Tomb Raider — Android ARM64 (Clean-Room Lazy JIT & Self-Build AOT)
 
 **[Deutsch (README.de.md)](README.de.md)**
 
-A clean-room x86-64 → ARM64 recompilation runtime for **Resident Evil 2 / Biohazard RE:2** (PC Steam **DirectX 11 non-RT** branch, AppID `883710`) on Android — offering **both** a prebuilt 100% clean-room **Lazy JIT APK** and a reproducible **Self-Build ARM64 AOT APK** path (with automatic Lazy-JIT fallback). No Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or release APK.
+A clean-room x86-64 → ARM64 recompilation runtime for **Shadow of the Tomb Raider** (PC Steam **DirectX 11 non-RT** branch, AppID `750920`) on Android — offering **both** a prebuilt 100% clean-room **Lazy JIT APK** and a reproducible **Self-Build ARM64 AOT APK** path (with automatic Lazy-JIT fallback). No Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or release APK.
 
-> **Legal Notice:** You must own a legal PC copy of *Resident Evil 2 / Biohazard RE:2* (Steam DX11 non-RT beta branch: `dx11_non-rt`). The APK contains only open-source engine/runtime code and compiles functions on-device from your own `re2.exe` into a persistent local cache.
+> **Legal Notice:** You must own a legal PC copy of *Shadow of the Tomb Raider* (Steam, DX11 via -nolauncher). The APK contains only open-source engine/runtime code and compiles functions on-device from your own `SOTTR.exe` into a persistent local cache.
 
 ## Android ARM64 Hardware Screenshots (AYN Odin3 · Adreno 830 & Galaxy Tab S8 Ultra · Adreno 730)
 
@@ -58,7 +58,7 @@ See [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md) for the full verification led
 
 ## Required PC Files
 Switch your Steam copy to the **`dx11_non-rt`** beta branch (DirectX 11, non-raytraced) and provide your PC folder containing at minimum:
-- `re2.exe` (~150.7 MB, DX11 non-RT build)
+- `SOTTR.exe` (~150.7 MB, DX11 non-RT build)
 - `re_chunk_000.pak` (~23.0 GB) + any `patch_*.pak` and `re2_config_default.ini`
 
 ## Building from Source (Docker — Linux, macOS & Windows/WSL2)
@@ -70,7 +70,7 @@ Switch your Steam copy to the **`dx11_non-rt`** beta branch (DirectX 11, non-ray
 Outputs a 16-KiB-aligned, v2+v3-signed clean-room ARM64 APK (`0` lifted symbols) to `out/ResidentEvil2-Android-Lazy-<version>.apk` alongside `out/SHA256SUMS.txt`.
 
 ### Option B: Self-Build ARM64 AOT APK (With Automatic Lazy-JIT Fallback)
-Precompiles all `.pdata` functions of your legally owned `re2.exe` (~314,000 functions, streamed in `< 2 GB` host RAM) into an ASLR-safe relocatable ARM64 AOT bundle (`re2jit-v4-aarch64-aot-c<caps>-t3-<sha16>.bin`) embedded inside your personal APK — eliminating first-launch and in-game JIT compilation stutters while keeping full `re2jit-v4` Lazy-JIT fallback for any unharvested targets. **Never share or redistribute AOT APKs compiled from your game copy:**
+Precompiles all `.pdata` functions of your legally owned `SOTTR.exe` (~314,000 functions, streamed in `< 2 GB` host RAM) into an ASLR-safe relocatable ARM64 AOT bundle (`re2jit-v4-aarch64-aot-c<caps>-t3-<sha16>.bin`) embedded inside your personal APK — eliminating first-launch and in-game JIT compilation stutters while keeping full `re2jit-v4` Lazy-JIT fallback for any unharvested targets. **Never share or redistribute AOT APKs compiled from your game copy:**
 
 ```sh
 # Portable ARMv8-A AOT (runs on every ARM64 Android device):

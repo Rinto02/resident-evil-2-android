@@ -45,6 +45,7 @@ public class PadView extends View {
     private long rsT0;
     private boolean rsMoved;
     private int held;
+    private int prevHeld;
 
     static boolean isRealGamepad(InputDevice d) {
         if (d == null || d.isVirtual()) return false;
@@ -227,7 +228,27 @@ public class PadView extends View {
 
     private void release() { owner.clear(); held = 0; lx = ly = rx = ry = 0; send(); }
 
+    /* SOTTR's early dialogs (profile create YES/NO) prompt for keyboard
+     * Enter/Esc and do not poll XInput yet, so mirror menu buttons as
+     * keyboard keys too: A/Start=Enter, B=Esc, D-Pad=arrows. XInput state
+     * is still sent unchanged for gameplay. */
+    private static final int[][] KEY_MAP = {
+        {A, 0x0D}, {START, 0x0D}, {B, 0x1B},
+        {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
+    };
     private void send() {
+        int changed = held ^ prevHeld;
+        if (changed != 0) {
+            for (int[] m : KEY_MAP) {
+                if ((changed & m[0]) != 0) {
+                    /* A and Start share Enter: only release when both are up. */
+                    boolean down = (held & m[0]) != 0;
+                    if (m[1] == 0x0D) down = (held & (A | START)) != 0;
+                    try { SottrActivity.nativeKey(m[1], down); } catch (Throwable ignored) { }
+                }
+            }
+            prevHeld = held;
+        }
         SottrActivity.nativeSetPad(held & 0xFFFF, (held & LT) != 0 ? 255 : 0, (held & RT) != 0 ? 255 : 0,
                 (int) (lx * 32767), (int) (ly * 32767), (int) (rx * 32767), (int) (ry * 32767));
         invalidate();

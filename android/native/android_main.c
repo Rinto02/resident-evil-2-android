@@ -338,6 +338,8 @@ JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeSetPad(JNIEn
                                                                        jint lx, jint ly, jint rx, jint ry)
 {
     (void)env; (void)cls;
+    { static int prev_buttons; if (buttons != prev_buttons) { prev_buttons = buttons;
+        w64_log("[input] touch pad buttons=%#x lt=%d rt=%d", buttons, lt, rt); } }
     pthread_mutex_lock(&g_pad_mu);
     g_vpad.buttons = (uint16_t)buttons; g_vpad.lt = (uint8_t)lt; g_vpad.rt = (uint8_t)rt;
     g_vpad.lx = (int16_t)lx; g_vpad.ly = (int16_t)ly; g_vpad.rx = (int16_t)rx; g_vpad.ry = (int16_t)ry;
@@ -390,6 +392,7 @@ JNIEXPORT jlongArray JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeBootSt
 JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeKey(JNIEnv *env, jclass cls, jint vk, jboolean down)
 {
     (void)env; (void)cls;
+    w64_log("[input] nativeKey vk=%#x down=%d", vk, down ? 1 : 0);
     if (vk) w64_user32_key((int)vk, down ? 1 : 0);
 }
 

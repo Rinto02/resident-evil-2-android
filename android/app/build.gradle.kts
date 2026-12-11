@@ -9,7 +9,10 @@ android {
         applicationId = "ch.plum.sottrrecomp"
         minSdk = 29
         targetSdk = 35
-        versionCode = 19
+        // CI sets SOTTR_VERSION_CODE=1000+run_number so every build is a
+        // strictly newer versionCode and installs as an in-place update
+        // (same stable signing key) without wiping imported game data.
+        versionCode = System.getenv("SOTTR_VERSION_CODE")?.toIntOrNull() ?: 19
         versionName = "0.3.9"
         ndk { abiFilters += "arm64-v8a" }
         val isLazy = System.getenv("SOTTR_LAZY_JIT") != "0"
@@ -30,6 +33,7 @@ android {
     val ks = System.getenv("SOTTR_KEYSTORE")
     signingConfigs {
         if (ks != null) create("own") {
+            storeType = System.getenv("SOTTR_KEYSTORE_TYPE") ?: "PKCS12"
             storeFile = file(ks)
             storePassword = System.getenv("SOTTR_KEYSTORE_PASSWORD")
             keyAlias = System.getenv("SOTTR_KEY_ALIAS")

@@ -141,7 +141,7 @@ fi
   --out "$OUT" "$ALIGNED"
 rm -f "$OUT.idsig" "$ALIGNED"
 "$BT/zipalign" -c -P 16 4 "$OUT"
-"$BT/apksigner" verify --verbose "$OUT" | grep -E "Verifies|Verified using"
+"$BT/apksigner" verify --verbose --print-certs "$OUT" | grep -E "Verifies|Verified using|certificate SHA-256 digest"
 (cd out && sha256sum "$(basename "$OUT")" > SHA256SUMS.txt)
 ls -lh "$OUT"
 cat out/SHA256SUMS.txt

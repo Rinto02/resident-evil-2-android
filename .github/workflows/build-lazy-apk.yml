@@ -1,4 +1,5 @@
-# Clean-room Lazy JIT ARM64 Android APK builder (ZERO copyrighted game files, ZERO secrets).
+# Clean-room Lazy JIT ARM64 Android APK builder (ZERO copyrighted game files;
+# signing keystore comes from repo secrets for stable in-place updates).
 name: Build Lazy JIT APK (Clean-Room)
 
 on:
@@ -34,7 +35,35 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
           df -h
 
+      # Stable signing identity: decode the persistent keystore from repo
+      # secrets so EVERY CI APK has the same signature and installs as an
+      # in-place update over the previous build. Without this each runner
+      # generated a fresh ephemeral key, Android refused the update, and
+      # uninstalling wiped the imported 37 GB game data in Android/data.
+      # Fail loudly instead of ever falling back to an ephemeral key.
+      - name: Restore stable signing keystore from secrets
+        env:
+          SOTTR_KEYSTORE_BASE64: ${{ secrets.SOTTR_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$SOTTR_KEYSTORE_BASE64" ]; then
+            echo "::error::SOTTR_KEYSTORE_BASE64 secret missing — refusing to build with an ephemeral signing key (would break in-place updates)."
+            exit 1
+          fi
+          mkdir -p work
+          printf '%s' "$SOTTR_KEYSTORE_BASE64" | base64 -d > work/release.keystore
+          test -s work/release.keystore
+          echo "Stable signing keystore restored ($(stat -c%s work/release.keystore) bytes)."
+
       - name: Build clean-room Lazy JIT APK
+        env:
+          # Path inside the build container (repo is mounted at /w).
+          SOTTR_KEYSTORE: /w/work/release.keystore
+          SOTTR_KEYSTORE_TYPE: PKCS12
+          SOTTR_KEYSTORE_PASSWORD: ${{ secrets.SOTTR_KEYSTORE_PASSWORD }}
+          SOTTR_KEY_ALIAS: sottrrecomp
+          SOTTR_KEY_PASSWORD: ${{ secrets.SOTTR_KEY_PASSWORD }}
+          # Strictly increasing versionCode per CI run -> always an update.
+          SOTTR_VERSION_CODE: ${{ 1000 + github.run_number }}
         run: |
           chmod +x build.sh tools/build.sh tools/build_android_so.sh tools/fetch_deps.sh
           ./build.sh --lazy

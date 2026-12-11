@@ -46,6 +46,8 @@ if [ "$MODE" = "lazy" ]; then
     -e SOTTR_KEYSTORE_PASSWORD="${SOTTR_KEYSTORE_PASSWORD:-}" \
     -e SOTTR_KEY_ALIAS="${SOTTR_KEY_ALIAS:-}" \
     -e SOTTR_KEY_PASSWORD="${SOTTR_KEY_PASSWORD:-}" \
+    -e SOTTR_KEYSTORE_TYPE="${SOTTR_KEYSTORE_TYPE:-}" \
+    -e SOTTR_VERSION_CODE="${SOTTR_VERSION_CODE:-}" \
     "$IMAGE" sh tools/build.sh --lazy
 fi
 
@@ -66,4 +68,6 @@ exec docker run --rm -v "$ROOT:/w" -v "$MOUNT:/game:ro" -w /w \
   -e SOTTR_KEYSTORE_PASSWORD="${SOTTR_KEYSTORE_PASSWORD:-}" \
   -e SOTTR_KEY_ALIAS="${SOTTR_KEY_ALIAS:-}" \
   -e SOTTR_KEY_PASSWORD="${SOTTR_KEY_PASSWORD:-}" \
+  -e SOTTR_KEYSTORE_TYPE="${SOTTR_KEYSTORE_TYPE:-}" \
+  -e SOTTR_VERSION_CODE="${SOTTR_VERSION_CODE:-}" \
   "$IMAGE" sh tools/build.sh --aot "$ARG" $EXTRA_AOT_ARGS

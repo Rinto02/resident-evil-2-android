@@ -455,6 +455,14 @@ static void pump_ui_if_owner(uint32_t my_tid)
 }
 static int q_matches_tid(const qmsg_t *q, uint32_t my_tid)
 {
+    /* Window messages (hwnd != 0) are deliverable to whichever thread is
+     * actually pumping Get/PeekMessage. SOTTR creates its game window on
+     * one thread but pumps on another (watchdog: main waits on an event,
+     * tid 0x1078 sits in GetMessageW); targeting the creator tid starved
+     * the pump and every key/auto-Enter pulse was ignored. zwaetschge's
+     * FC3/AC2 user32 uses a single global queue for the same reason.
+     * Thread messages (hwnd == 0, PostThreadMessage) stay tid-specific. */
+    if (q->hwnd) return 1;
     if (q->target_tid) return q->target_tid == my_tid;
     return is_ui_thread(my_tid);
 }
@@ -558,8 +566,9 @@ static void DispatchMessageW_(CPU *c)
     uint64_t p = A(0);
     uint64_t hwnd = rd64(p), wp = rd64(p + 16), lp = rd64(p + 24);
     uint32_t msg = rd32(p + 8);
-    if (input_log() && (msg == 0x00FF || (msg >= 0x0100 && msg <= 0x0102) || (msg >= 0x0200 && msg <= 0x020A)))
-        w64_log("[u32-msg] hwnd=%#llx msg=%#x wp=%#llx lp=%#llx pt=(%d,%d)", (unsigned long long)hwnd, msg, (unsigned long long)wp, (unsigned long long)lp, (int)rd32(p + 36), (int)rd32(p + 40));
+    { static unsigned nlog;
+      if ((msg == 0x00FF || (msg >= 0x0100 && msg <= 0x0102)) && nlog++ < 100)
+        w64_log("[u32-msg] dispatch hwnd=%#llx msg=%#x wp=%#llx tid=%#x", (unsigned long long)hwnd, msg, (unsigned long long)wp, (uint32_t)w64_thread_id()); }
     if (msg == 0x0113 && lp) RET(w64_call(c, lp, 4, hwnd, (uint64_t)msg, wp, (uint64_t)now_ms()));   /* TIMERPROC */
     RET(call_proc(c, wnd(hwnd), msg, wp, lp));
 }
@@ -1115,9 +1124,9 @@ static void q_drop_wm_input_upto(uint32_t seq_end)
     pthread_mutex_lock(&g_qmu);
     int w = 0;
     for (int k = 0; k < g_qn; k++) {
-        qmsg_t m = g_q[(g_qh + k) % 1024];
+        qmsg_t m = g_q[(g_qh + k) % Q_CAP];
         if (m.msg == 0x00FF && (m.lp & 0xFF000000ull) == 0x7A000000ull && (int32_t)((uint32_t)(m.lp >> 32) - seq_end) < 0) continue;
-        g_q[(g_qh + w) % 1024] = m; w++;
+        g_q[(g_qh + w) % Q_CAP] = m; w++;
     }
     g_qn = w;
     pthread_mutex_unlock(&g_qmu);

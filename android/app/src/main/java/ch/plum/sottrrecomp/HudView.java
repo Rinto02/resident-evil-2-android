@@ -79,7 +79,7 @@ public class HudView extends View {
 
     @Override protected void onMeasure(int wSpec, int hSpec) {
         // Fixed template widths so the pill does not jitter as digits change.
-        setMeasuredDimension((int) dp(compact ? 68 : 264), (int) dp(24));
+        setMeasuredDimension((int) dp(compact ? 56 : 198), (int) dp(19));
     }
 
     private void update() {
@@ -110,29 +110,25 @@ public class HudView extends View {
         float r = h / 2f;
         pill.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.argb(170, 6, 14, 24));
-        c.drawRoundRect(pill, r, r, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1));
-        paint.setColor(Color.argb(120, 110, 210, 250));
+        paint.setColor(Color.argb(120, 0, 0, 0));
         c.drawRoundRect(pill, r, r, paint);
 
         float mid = h / 2f;
-        float x = dp(12);
+        float x = dp(9);
         paint.setTextAlign(Paint.Align.LEFT);
         paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
 
         // FPS (red when hung)
-        paint.setTextSize(dp(13));
+        paint.setTextSize(dp(11));
         paint.setColor(hung ? Color.rgb(255, 82, 82) : Color.WHITE);
-        String fpsStr = String.format(Locale.US, "%03.0f", Math.min(999, fps));
-        c.drawText(fpsStr, x, mid + dp(4.5f), paint);
+        String fpsStr = String.format(Locale.US, "%.0f", Math.min(999, fps));
+        c.drawText(fpsStr, x, mid + dp(3.8f), paint);
         x += paint.measureText(fpsStr) + dp(3);
-        paint.setTextSize(dp(8));
+        paint.setTextSize(dp(7));
         paint.setColor(Color.rgb(140, 220, 252));
         c.drawText("FPS", x, mid + dp(3), paint);
         if (compact) return;
-        x += paint.measureText("FPS") + dp(10);
+        x += paint.measureText("FPS") + dp(7);
 
         x = metric(c, x, mid, "CPU", cpuPct >= 0 ? cpuPct + "%" : "--%");
         x = metric(c, x, mid, "GPU", gpuPct >= 0 ? gpuPct + "%" : "--%");
@@ -142,15 +138,15 @@ public class HudView extends View {
 
     /** Muted label + white value. Returns next x. */
     private float metric(Canvas c, float x, float mid, String label, String value) {
-        paint.setTextSize(dp(9));
+        paint.setTextSize(dp(7.5f));
         paint.setColor(Color.rgb(140, 220, 252));
         c.drawText(label, x, mid + dp(3.5f), paint);
         x += paint.measureText(label) + dp(4);
-        paint.setTextSize(dp(12));
+        paint.setTextSize(dp(10));
         paint.setColor(Color.WHITE);
-        c.drawText(value, x, mid + dp(4.5f), paint);
+        c.drawText(value, x, mid + dp(3.8f), paint);
         // Reserve room for a 3-char value ("100%"/"100°" is 4) so spacing is stable.
-        return x + Math.max(paint.measureText(value), paint.measureText("100%")) + dp(10);
+        return x + Math.max(paint.measureText(value), paint.measureText("100%")) + dp(6);
     }
 
     /** Process CPU as % of total device capacity, from /proc/self/stat. */

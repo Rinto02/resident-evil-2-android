@@ -177,37 +177,6 @@ public class SottrActivity extends SDLActivity {
             mLayout.addView(bootOverlay, olp);
             bootHandler.postDelayed(bootPoll, 500);
 
-            /* Dedicated ENTER (YES) button: reliable fallback for early
-             * keyboard-only dialogs (profile create) if a pad tap is missed.
-             * Pulses Enter + pad A; logged natively as nativeKey vk=0xd. */
-            TextView enterBtn = new TextView(this);
-            enterBtn.setText(R.string.enter_yes);
-            enterBtn.setTextColor(Color.WHITE);
-            enterBtn.setTextSize(13f);
-            enterBtn.setGravity(Gravity.CENTER);
-            GradientDrawable ebg = new GradientDrawable();
-            ebg.setColor(Color.argb(200, 16, 124, 16));
-            ebg.setCornerRadius(10 * getResources().getDisplayMetrics().density);
-            ebg.setStroke(2, Color.argb(200, 255, 255, 255));
-            enterBtn.setBackground(ebg);
-            enterBtn.setOnClickListener(v -> {
-                Log.d("SOTTRPad", "[input] ENTER button tapped");
-                try { nativeKey(0x0D, true); } catch (Throwable ignored) { }
-                try { nativeSetPad(PadView.A, 0, 0, 0, 0, 0, 0); } catch (Throwable ignored) { }
-                bootHandler.postDelayed(() -> {
-                    try { nativeKey(0x0D, false); } catch (Throwable ignored) { }
-                    try { nativeSetPad(0, 0, 0, 0, 0, 0, 0); } catch (Throwable ignored) { }
-                }, 250);
-            });
-            RelativeLayout.LayoutParams elp = new RelativeLayout.LayoutParams(
-                    Math.round(110 * getResources().getDisplayMetrics().density),
-                    Math.round(40 * getResources().getDisplayMetrics().density));
-            elp.addRule(RelativeLayout.ALIGN_PARENT_LEFT);
-            elp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
-            elp.leftMargin = Math.round(8 * getResources().getDisplayMetrics().density);
-            elp.topMargin = Math.round(38 * getResources().getDisplayMetrics().density);
-            mLayout.addView(enterBtn, elp);
-
             /* Small top-right HUD pill: FPS / CPU / GPU / battery temp only
              * (default on, launcher toggle; tap = FPS-only, long-press = hide).
              * Right margin clears the PadView "Pad" toggle in the corner. */

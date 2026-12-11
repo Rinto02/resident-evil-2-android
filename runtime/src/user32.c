@@ -13,6 +13,7 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms);
 
@@ -219,7 +220,9 @@ static void create_window(CPU *c, int wide)
             q_post(hwnd, 0x0100 /* WM_KEYDOWN */, 0x0D /* VK_RETURN */, 0);
             q_post(hwnd, 0x0101 /* WM_KEYUP */, 0x0D, 0);
         } else {
-            w64_log("[user32] TR11NxApp game window (no auto Enter)");
+            w64_log("[user32] TR11NxApp game window (profile auto-Enter armed)");
+            extern void w64_user32_auto_enter_start(void);
+            w64_user32_auto_enter_start();
         }
     }
     RET(hwnd);
@@ -874,7 +877,7 @@ static uint8_t g_key_pressed[256];       /* pressed since last GetAsyncKeyState 
 void w64_user32_key_state(int vk, int down) {
     if (vk < 0 || vk >= 256) return;
     if (down) { g_keys[vk] = 0x80; g_key_pressed[vk] = 1; g_key_hold_until[vk] = 0; }
-    else if (g_keys[vk]) g_key_hold_until[vk] = w64_now_ns() + 300ull * 1000000ull; /* hold 300ms */
+    else if (g_keys[vk]) g_key_hold_until[vk] = w64_now_ns() + 900ull * 1000000ull; /* hold 900ms: slow menu poll */
 }
 static int key_down_now(int vk) {
     if (!g_keys[vk]) return 0;
@@ -882,6 +885,7 @@ static int key_down_now(int vk) {
     return 1;
 }
 void w64_user32_mouse_pos(int x, int y) { g_mx = x; g_my = y; }
+int w64_user32_key_down(int vk) { return vk >= 0 && vk < 256 && key_down_now(vk); }
 static void GetKeyState_(CPU *c) { int vk = AI(0) & 0xFF; RET((uint16_t)(key_down_now(vk) ? 0xFF80 : 0)); }
 static void GetAsyncKeyState_(CPU *c) { int vk = AI(0) & 0xFF;
     uint16_t r = (uint16_t)((key_down_now(vk) ? 0x8000 : 0) | (g_key_pressed[vk] ? 1 : 0));
@@ -1021,7 +1025,7 @@ typedef struct { uint32_t type; uint8_t data[24]; uint32_t seq; } rawrec_t;
 static rawrec_t g_ri[RI_N];
 static uint32_t g_ri_seq, g_ri_read;          /* next sequence number; first one not yet drained */
 static pthread_mutex_t g_rimu = PTHREAD_MUTEX_INITIALIZER;
-static int g_ri_mouse, g_ri_kbd;
+static int g_ri_mouse, g_ri_kbd = 1; /* kbd always: registration may be late */
 static uint64_t g_ri_target;
 static uint32_t ri_size(uint32_t type) { return type == 0 ? 48 : 40; }
 
@@ -1036,7 +1040,10 @@ static void ri_push(uint32_t type, const void *data, size_t n)
     if (g_ri_seq - g_ri_read > RI_N) g_ri_read = g_ri_seq - RI_N;
     pthread_mutex_unlock(&g_rimu);
     uint64_t h = g_ri_target ? g_ri_target : (g_focus ? g_focus : w64_user32_main_window());
-    if (h) q_post(h, 0x00FF /* WM_INPUT */, 0 /* RIM_INPUT */, 0x7A000000ull + (s % RI_N) + ((uint64_t)s << 32));
+    uint64_t lp = 0x7A000000ull + (s % RI_N) + ((uint64_t)s << 32);
+    if (h) q_post(h, 0x00FF /* WM_INPUT */, 0 /* RIM_INPUT */, lp);
+    uint64_t mh = w64_user32_main_window();
+    if (mh && mh != h) q_post(mh, 0x00FF, 0, lp);
 }
 /* mouse: relative motion, RI_MOUSE_* button flags, wheel in 120ths */
 void w64_user32_raw_mouse(int dx, int dy, uint16_t buttons, int16_t wheel)
@@ -1404,13 +1411,68 @@ void w64_user32_click(int x, int y)
 }
 void w64_user32_key(int vk, int down)
 {
+    uint64_t main_h = w64_user32_main_window();
+    if (main_h && g_focus != main_h) {
+        g_focus = main_h;
+        q_post(main_h, 0x001C /* WM_ACTIVATEAPP */, 1, 0);
+        q_post(main_h, 0x0006 /* WM_ACTIVATE */, 1, 0);
+        q_post(main_h, 0x0007 /* WM_SETFOCUS */, 0, 0);
+    }
     w64_log("[input] key vk=%#x down=%d -> main=%#llx focus=%#llx", vk, down,
-            (unsigned long long)w64_user32_main_window(), (unsigned long long)g_focus);
+            (unsigned long long)main_h, (unsigned long long)g_focus);
     w64_user32_key_state(vk, down);
     w64_user32_raw_key(vk, down);
     uint64_t lp = 1 | ((uint64_t)(vk_to_sc(vk) & 0xFF) << 16) | ((vk_to_sc(vk) & 0xE000) ? (1ull << 24) : 0) | (down ? 0 : (3ull << 30));
     w64_user32_post_input(down ? 0x0100 : 0x0101, (uint64_t)vk, lp);
     if (down) { int ch = vk_char(vk, (g_keys[0x10] | g_keys[0xA0]) & 0x80); if (ch) w64_user32_post_input(0x0102, (uint64_t)ch, lp); }
+}
+
+/* ---- SOTTR profile-create dialog auto-Enter ----
+ * First boot (no profile.dat in the Steam save dir) stops at
+ * "Failed to load profile. Create new? [Enter] YES [Esc] NO" and touch
+ * input has proven unreliable there. Inject Enter+A natively on a
+ * schedule after the game window appears, stopping as soon as
+ * profile.dat exists (dialog accepted) or after ~90 s. Later launches
+ * with an existing profile get no injection at all. */
+static int profile_exists(void)
+{
+    const char *dir = getenv("W64_SAVEDIR");
+    char path[1024]; struct stat st;
+    if (dir && *dir) {
+        snprintf(path, sizeof path, "%s/profile.dat", dir);
+        if (!stat(path, &st)) return 1;
+        snprintf(path, sizeof path, "%s/steam_saves/profile.dat", dir);
+        if (!stat(path, &st)) return 1;
+    }
+    return 0;
+}
+static void *auto_enter_thread(void *arg)
+{
+    (void)arg;
+    extern void w64_xinput_set(int, int, uint16_t, uint8_t, uint8_t, int16_t, int16_t, int16_t, int16_t);
+    if (profile_exists()) { w64_log("[input] auto-Enter: profile exists, skipped"); return NULL; }
+    /* wait for first presents (logos) then pulse */
+    for (int i = 0; i < 120 && hp_present_count() < 30; i++) usleep(500000);
+    for (int pulse = 0; pulse < 18; pulse++) {
+        if (profile_exists()) { w64_log("[input] auto-Enter: profile created, stopping"); return NULL; }
+        w64_log("[input] auto-Enter pulse %d (profile dialog YES)", pulse);
+        w64_user32_key(0x0D, 1);
+        w64_xinput_set(0, 1, 0x1000 /* XINPUT_GAMEPAD_A */, 0, 0, 0, 0, 0, 0);
+        usleep(300000);
+        w64_user32_key(0x0D, 0);
+        w64_xinput_set(0, 1, 0, 0, 0, 0, 0, 0, 0);
+        usleep(3700000);
+    }
+    w64_log("[input] auto-Enter: gave up after 18 pulses");
+    return NULL;
+}
+void w64_user32_auto_enter_start(void)
+{
+    static int started;
+    if (started) return;
+    started = 1;
+    pthread_t th;
+    if (!pthread_create(&th, NULL, auto_enter_thread, NULL)) pthread_detach(th);
 }
 static void *input_script(void *arg)
 {

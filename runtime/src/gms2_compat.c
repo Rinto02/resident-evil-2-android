@@ -427,20 +427,93 @@ static void MFStartup_(CPU *c)
 }
 static void MFShutdown_(CPU *c) { RET(0); }
 
-/* ---- DirectInput8 stub (returns empty device list so GMS2 uses XInput cleanly on WM_DEVICECHANGE) ---- */
+/* ---- DirectInput8: real keyboard device (DIK state from shared key state) ---- */
 static uint64_t g_di8_vtbl[16];
 static uint64_t g_di8_obj;
+static uint64_t g_didev_vtbl[32];
+static uint64_t g_didev_obj;
 static void di8_addref_(CPU *c) { RET(2); }
 static void di8_release_(CPU *c) { RET(1); }
 static void di8_ok_(CPU *c) { RET(0); }
 static void di8_qi_(CPU *c) { if (A(2)) wr64(A(2), A(0)); RET(0); }
+int w64_user32_key_down(int vk);
+/* DIK code -> VK (set-1 scan codes; extended keys in 0x80+ range approximated) */
+static int dik_to_vk(int dik)
+{
+    static const char row1[] = "QWERTYUIOP", row2[] = "ASDFGHJKL", row3[] = "ZXCVBNM";
+    if (dik >= 0x10 && dik <= 0x19) return row1[dik - 0x10];
+    if (dik >= 0x1E && dik <= 0x26) return row2[dik - 0x1E];
+    if (dik >= 0x2C && dik <= 0x32) return row3[dik - 0x2C];
+    if (dik >= 0x02 && dik <= 0x0A) return '1' + dik - 0x02;
+    switch (dik) {
+    case 0x01: return 0x1B; case 0x0B: return '0'; case 0x0C: return 0xBD; case 0x0D: return 0xBB;
+    case 0x0E: return 0x08; case 0x0F: return 0x09; case 0x1A: return 0xDB; case 0x1B: return 0xDD;
+    case 0x1C: case 0x9C: return 0x0D; case 0x1D: return 0xA2; case 0x27: return 0xBA;
+    case 0x28: return 0xDE; case 0x29: return 0xC0; case 0x2A: return 0xA0; case 0x2B: return 0xDC;
+    case 0x33: return 0xBC; case 0x34: return 0xBE; case 0x35: return 0xBF; case 0x36: return 0xA1;
+    case 0x38: return 0xA4; case 0x39: return 0x20; case 0x3A: return 0x14;
+    case 0xC8: return 0x26; case 0xD0: return 0x28; case 0xCB: return 0x25; case 0xCD: return 0x27;
+    }
+    if (dik >= 0x3B && dik <= 0x44) return 0x70 + dik - 0x3B;
+    return 0;
+}
+/* IDirectInputDevice8::GetDeviceState(cb, buf): keyboard = 256 DIK bytes */
+static void didev_state_(CPU *c)
+{
+    uint32_t cb = AU(1); uint8_t *buf = AP(2);
+    if (!buf || !cb) RET(0x80070057u);
+    memset(buf, 0, cb);
+    if (cb >= 256) {
+        for (int dik = 0; dik < 256; dik++) {
+            int vk = dik_to_vk(dik);
+            if (vk && w64_user32_key_down(vk)) buf[dik] = 0x80;
+        }
+    }
+    RET(0);
+}
+/* GetDeviceData(cb, DIDEVICEOBJECTDATA[], *n, flags): report current transitions simply */
+static uint8_t g_di_prev[256];
+static void didev_data_(CPU *c)
+{
+    uint32_t cb = AU(1); uint64_t buf = A(2);
+    uint32_t want = A(3) ? rd32(A(3)) : 0, n = 0;
+    if (buf && want) {
+        for (int dik = 0; dik < 256 && n < want; dik++) {
+            int vk = dik_to_vk(dik);
+            uint8_t down = (vk && w64_user32_key_down(vk)) ? 0x80 : 0;
+            if (down == g_di_prev[dik]) continue;
+            g_di_prev[dik] = down;
+            uint64_t e = buf + (uint64_t)n * (cb ? cb : 32);
+            memset((void *)(uintptr_t)e, 0, cb ? cb : 32);
+            wr32(e, (uint32_t)dik); wr32(e + 4, down);
+            n++;
+        }
+    }
+    if (A(3)) wr32(A(3), n);
+    RET(0);
+}
+static void di8_create_dev_(CPU *c)
+{
+    if (!g_didev_obj) {
+        for (int i = 0; i < 32; i++) g_didev_vtbl[i] = w64_hostfn("IDirectInputDevice8::ok", di8_ok_);
+        g_didev_vtbl[0] = w64_hostfn("IDirectInputDevice8::QI", di8_qi_);
+        g_didev_vtbl[1] = w64_hostfn("IDirectInputDevice8::AddRef", di8_addref_);
+        g_didev_vtbl[2] = w64_hostfn("IDirectInputDevice8::Release", di8_release_);
+        g_didev_vtbl[9] = w64_hostfn("IDirectInputDevice8::GetDeviceState", didev_state_);
+        g_didev_vtbl[10] = w64_hostfn("IDirectInputDevice8::GetDeviceData", didev_data_);
+        g_didev_obj = (uint64_t)(uintptr_t)g_didev_vtbl;
+    }
+    if (A(2)) wr64(A(2), (uint64_t)(uintptr_t)&g_didev_obj);
+    w64_log("[dinput8] CreateDevice -> keyboard device");
+    RET(0);
+}
 static void DirectInput8Create_(CPU *c)
 {
     if (!g_di8_obj) {
         g_di8_vtbl[0] = w64_hostfn("IDirectInput8::QueryInterface", di8_qi_);
         g_di8_vtbl[1] = w64_hostfn("IDirectInput8::AddRef", di8_addref_);
         g_di8_vtbl[2] = w64_hostfn("IDirectInput8::Release", di8_release_);
-        g_di8_vtbl[3] = w64_hostfn("IDirectInput8::CreateDevice", ret_enotimpl_);
+        g_di8_vtbl[3] = w64_hostfn("IDirectInput8::CreateDevice", di8_create_dev_);
         g_di8_vtbl[4] = w64_hostfn("IDirectInput8::EnumDevices", di8_ok_);
         for (int i = 5; i < 16; i++) g_di8_vtbl[i] = w64_hostfn("IDirectInput8::Stub", di8_ok_);
         g_di8_obj = (uint64_t)(uintptr_t)g_di8_vtbl;

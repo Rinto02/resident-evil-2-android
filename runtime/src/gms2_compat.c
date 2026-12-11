@@ -284,6 +284,82 @@ static void PropVariantToInt64_(CPU *c)
     RET(0);
 }
 
+/* ---- VERSION.dll ----
+ * NxApp (Shadow of the Tomb Raider) PreInit reads its own file version:
+ * LoadLibraryW("version.dll") + GetFileVersionInfoSizeW/GetFileVersionInfoW/
+ * VerQueryValueW("\\", "\\VarFileInfo\\Translation",
+ * "\\StringFileInfo\\%04x%04x\\ProductName"). Returning 0 (the old stub)
+ * makes PreInit fail silently and the game exit(0)s before any window.
+ * Serve a synthetic VS_VERSIONINFO matching SOTTR.exe's resource
+ * (ProductName "Shadow of the Tomb Raider", FileVersion 1.0, lang 0409/04b0).
+ * Layout inside the guest buffer is ours; VerQueryValueW is the only reader. */
+#define VER_BUF_SIZE 0x400u
+#define VER_FIXED_OFF 0x40u
+#define VER_TRANS_OFF 0x80u
+#define VER_PRODUCT_OFF 0x90u
+#define VER_COMPANY_OFF 0xd0u
+#define VER_VERSION_OFF 0xf0u
+static void ver_put_w16(uint8_t *dst, const char *s)
+{
+    while (*s) { uint16_t ch = (uint8_t)*s++; memcpy(dst, &ch, 2); dst += 2; }
+    uint16_t z = 0; memcpy(dst, &z, 2);
+}
+static void GetFileVersionInfoSizeW_(CPU *c)
+{
+    if (A(1)) wr32(A(1), 0);
+    w64_log("[version] GetFileVersionInfoSizeW -> %u", VER_BUF_SIZE);
+    RET(VER_BUF_SIZE);
+}
+static void GetFileVersionInfoW_(CPU *c)
+{
+    uint8_t *data = (uint8_t *)AP(3);
+    uint32_t len = AU(2);
+    if (!data || len < VER_BUF_SIZE) { w64_set_last_error(122); RET(0); }
+    memset(data, 0, VER_BUF_SIZE);
+    uint32_t *ffi = (uint32_t *)(data + VER_FIXED_OFF); /* VS_FIXEDFILEINFO */
+    ffi[0] = 0xFEEF04BDu;        /* dwSignature */
+    ffi[1] = 0x00010000u;        /* dwStrucVersion */
+    ffi[2] = 0x00010000u;        /* dwFileVersionMS 1.0 */
+    ffi[3] = 0x00000000u;        /* dwFileVersionLS */
+    ffi[4] = 0x00010000u;        /* dwProductVersionMS */
+    ffi[5] = 0x00000000u;        /* dwProductVersionLS */
+    ffi[6] = 0x0000003Fu;        /* dwFileFlagsMask */
+    ffi[7] = 0;                  /* dwFileFlags */
+    ffi[8] = 0x00040004u;        /* dwFileOS: NT/Win32 */
+    ffi[9] = 1;                  /* dwFileType: application */
+    ffi[10] = 0;                 /* dwFileSubtype */
+    uint16_t lang = 0x0409, cp = 0x04b0;
+    memcpy(data + VER_TRANS_OFF, &lang, 2);
+    memcpy(data + VER_TRANS_OFF + 2, &cp, 2);
+    ver_put_w16(data + VER_PRODUCT_OFF, "Shadow of the Tomb Raider");
+    ver_put_w16(data + VER_COMPANY_OFF, "Eidos Inc.");
+    ver_put_w16(data + VER_VERSION_OFF, "1.0");
+    RET(1);
+}
+static void VerQueryValueW_(CPU *c)
+{
+    uint8_t *block = (uint8_t *)AP(0);
+    char *sub = A(1) ? w16_to_utf8(AW(1), -1) : NULL;
+    uint64_t out = A(2), out_len = A(3);
+    if (!block || !sub || !out || !out_len) { free(sub); RET(0); }
+    uint64_t ptr = 0; uint32_t n = 0;
+    if (!strcmp(sub, "\\")) { ptr = (uint64_t)(uintptr_t)(block + VER_FIXED_OFF); n = 0x34; }
+    else if (strstr(sub, "Translation")) { ptr = (uint64_t)(uintptr_t)(block + VER_TRANS_OFF); n = 4; }
+    else if (strstr(sub, "ProductName") || strstr(sub, "FileDescription")) {
+        ptr = (uint64_t)(uintptr_t)(block + VER_PRODUCT_OFF); n = 26;
+    } else if (strstr(sub, "CompanyName")) {
+        ptr = (uint64_t)(uintptr_t)(block + VER_COMPANY_OFF); n = 11;
+    } else if (strstr(sub, "FileVersion") || strstr(sub, "ProductVersion")) {
+        ptr = (uint64_t)(uintptr_t)(block + VER_VERSION_OFF); n = 4;
+    }
+    w64_log("[version] VerQueryValueW(%s) -> %s", sub, ptr ? "ok" : "not found");
+    free(sub);
+    if (!ptr) { w64_set_last_error(1813); RET(0); }
+    wr64(out, ptr);
+    wr32(out_len, n);
+    RET(1);
+}
+
 static const w64_export_t gms2_exports[] = {
     /* KERNEL32 */
     { "KERNEL32.dll", "lstrlenA", lstrlenA_ },
@@ -336,9 +412,9 @@ static const w64_export_t gms2_exports[] = {
     { "IMM32.dll", "ImmSetCompositionWindow", ret1_ },
     { "IMM32.dll", "ImmSetCandidateWindow", ret1_ },
     { "dbghelp.dll", "MiniDumpWriteDump", ret0_ },
-    { "VERSION.dll", "GetFileVersionInfoSizeW", ret0_ },
-    { "VERSION.dll", "GetFileVersionInfoW", ret0_ },
-    { "VERSION.dll", "VerQueryValueW", ret0_ },
+    { "VERSION.dll", "GetFileVersionInfoSizeW", GetFileVersionInfoSizeW_ },
+    { "VERSION.dll", "GetFileVersionInfoW", GetFileVersionInfoW_ },
+    { "VERSION.dll", "VerQueryValueW", VerQueryValueW_ },
     /* IPHLPAPI */
     { "IPHLPAPI.DLL", "NotifyIpInterfaceChange", ret0_ },
     { "IPHLPAPI.DLL", "CancelMibChangeNotify2", ret0_ },

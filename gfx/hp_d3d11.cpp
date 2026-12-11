@@ -80,6 +80,8 @@ bool g_logged_slots = false;
 // GPU reads, to compare the host (x86-64, lavapipe) with a device draw by draw.
 static unsigned long g_frame;
 static unsigned g_draw_no;
+/* HUD frame stats: real (non-TEST) presents, EMA frame interval, last present time. */
+static std::atomic<uint64_t> g_hud_frames{0}, g_hud_interval_us{0}, g_hud_last_ns{0};
 static int g_tr_first = -1, g_tr_last = -1;
 static bool trace_on() {
     static int on = -1;
@@ -711,6 +713,13 @@ static void pace_frame_if_capped() {
 extern "C" uint64_t hp_native_present_count(void) {
     return (uint64_t)__atomic_load_n(&g_frame, __ATOMIC_RELAXED);
 }
+/* HUD: frames presented, EMA frame interval (us), age of last present (ms, -1 = none yet). */
+extern "C" void hp_frame_stats(uint64_t* frames, uint64_t* interval_us, int64_t* age_ms) {
+    *frames = g_hud_frames.load(std::memory_order_relaxed);
+    *interval_us = g_hud_interval_us.load(std::memory_order_relaxed);
+    uint64_t last = g_hud_last_ns.load(std::memory_order_relaxed);
+    *age_ms = last ? (int64_t)((mono_ns() - last) / 1000000ull) : -1;
+}
 extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t sync, uint32_t flags, const void* params) {
     static int sync_ovr = -2;
     if (sync_ovr == -2) { const char* e = getenv("HP_SYNC_INTERVAL"); sync_ovr = e && *e ? atoi(e) : -1; }
@@ -729,6 +738,19 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     static unsigned long n, bad;
     n++;
     __atomic_store_n(&g_frame, n, __ATOMIC_RELAXED);
+    if (!(flags & DXGI_PRESENT_TEST)) {
+        uint64_t now_ns = mono_ns();
+        uint64_t prev_ns = g_hud_last_ns.exchange(now_ns, std::memory_order_relaxed);
+        if (prev_ns && now_ns > prev_ns) {
+            uint64_t dt_us = (now_ns - prev_ns) / 1000ull;
+            uint64_t ema = g_hud_interval_us.load(std::memory_order_relaxed);
+            /* Reset EMA after a stall so frame time reflects current cadence, not the hang. */
+            ema = (!ema || dt_us > 500000ull) ? dt_us
+                  : (uint64_t)((int64_t)ema + ((int64_t)dt_us - (int64_t)ema) / 8);
+            g_hud_interval_us.store(ema, std::memory_order_relaxed);
+        }
+        g_hud_frames.fetch_add(1, std::memory_order_relaxed);
+    }
     if (st && !(flags & DXGI_PRESENT_TEST)) {
         static uint64_t prev_t = 0;
         static float dts[150];

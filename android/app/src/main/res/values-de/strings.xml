@@ -34,6 +34,9 @@
     <string name="drv_removed">Eigener Vulkan-Treiber entfernt. Zurück auf Auto.</string>
     <string name="drv_import_failed">Treiber-Import fehlgeschlagen: %1$s</string>
     <string name="drv_import_no_so">Keine .so-Vulkan-Treiberbibliothek in dieser Datei gefunden.</string>
+    <string name="setting_hud">HUD: %1$s</string>
+    <string name="hud_on">An</string>
+    <string name="hud_off">Aus</string>
     <string name="setting_touch">Touch-Steuerung: %1$s</string>
     <string name="touch_auto">Auto (bei Gamepad ausblenden)</string>
     <string name="touch_on">Immer an</string>

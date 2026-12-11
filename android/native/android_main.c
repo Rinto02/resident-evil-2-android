@@ -376,6 +376,7 @@ JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeLook(JNIEnv 
 
 extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out) __attribute__((weak));
 extern uint64_t hp_native_present_count(void) __attribute__((weak));
+extern void hp_frame_stats(uint64_t *frames, uint64_t *interval_us, int64_t *age_ms) __attribute__((weak));
 
 JNIEXPORT jlongArray JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeBootStats(JNIEnv *env, jclass cls)
 {
@@ -384,6 +385,19 @@ JNIEXPORT jlongArray JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeBootSt
     if (w64_jit_stats) w64_jit_stats(&comp, &cached);
     uint64_t presents = hp_native_present_count ? hp_native_present_count() : 0;
     jlong vals[3] = { (jlong)comp, (jlong)cached, (jlong)presents };
+    jlongArray out = (*env)->NewLongArray(env, 3);
+    if (out) (*env)->SetLongArrayRegion(env, out, 0, 3, vals);
+    return out;
+}
+
+/* HUD stats: {frames presented, EMA frame interval us, age of last present ms (-1 = none)} */
+JNIEXPORT jlongArray JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeHudStats(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    uint64_t frames = 0, interval_us = 0;
+    int64_t age_ms = -1;
+    if (hp_frame_stats) hp_frame_stats(&frames, &interval_us, &age_ms);
+    jlong vals[3] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms };
     jlongArray out = (*env)->NewLongArray(env, 3);
     if (out) (*env)->SetLongArrayRegion(env, out, 0, 3, vals);
     return out;

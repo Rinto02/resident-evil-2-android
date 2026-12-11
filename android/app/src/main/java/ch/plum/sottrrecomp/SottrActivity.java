@@ -33,6 +33,7 @@ import java.io.InputStream;
  */
 public class SottrActivity extends SDLActivity {
     private PadView padView;
+    private HudView hudView;
     private String touchMode = "auto";
     private LinearLayout bootOverlay;
     private TextView bootTitleView, bootSubView;
@@ -121,6 +122,7 @@ public class SottrActivity extends SDLActivity {
     static native void nativeLook(float dx, float dy);
     static native void nativeKey(int vk, boolean down);
     static native long[] nativeBootStats();
+    static native long[] nativeHudStats();
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -173,6 +175,21 @@ public class SottrActivity extends SDLActivity {
             olp.addRule(RelativeLayout.CENTER_IN_PARENT);
             mLayout.addView(bootOverlay, olp);
             bootHandler.postDelayed(bootPoll, 500);
+
+            /* Slim GameHub-style HUD pill (default on, launcher toggle; tap = compact, long-press = hide) */
+            boolean hudOn = (in != null && in.hasExtra("hud_on")) ? in.getBooleanExtra("hud_on", true)
+                    : prefs.getBoolean(Launcher.PREF_HUD, true);
+            if (hudOn) {
+                hudView = new HudView(this);
+                RelativeLayout.LayoutParams hlp = new RelativeLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                hlp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+                hlp.addRule(RelativeLayout.ALIGN_PARENT_LEFT);
+                int m = Math.round(8 * getResources().getDisplayMetrics().density);
+                hlp.setMargins(m, m, m, m);
+                mLayout.addView(hudView, hlp);
+                hudView.start();
+            }
         }
 
         /* Accessible saves in Android/media/<pkg>/saves */
@@ -260,6 +277,7 @@ public class SottrActivity extends SDLActivity {
 
     @Override protected void onDestroy() {
         bootHandler.removeCallbacks(bootPoll);
+        if (hudView != null) hudView.stop();
         super.onDestroy();
         /* Clean native process teardown so relaunch never hits SDL single-window state */
         Process.killProcess(Process.myPid());

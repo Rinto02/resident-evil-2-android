@@ -34,6 +34,9 @@
     <string name="drv_removed">Custom Vulkan driver removed. Switched back to Auto.</string>
     <string name="drv_import_failed">Driver import failed: %1$s</string>
     <string name="drv_import_no_so">No .so Vulkan driver library found in this file.</string>
+    <string name="setting_hud">HUD: %1$s</string>
+    <string name="hud_on">On</string>
+    <string name="hud_off">Off</string>
     <string name="setting_touch">Touch Controls: %1$s</string>
     <string name="touch_auto">Auto (hide with gamepad)</string>
     <string name="touch_on">Always On</string>

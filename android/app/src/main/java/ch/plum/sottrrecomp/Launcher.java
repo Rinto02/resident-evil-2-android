@@ -43,11 +43,12 @@ public class Launcher extends Activity {
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60
     static final String PREF_TOUCH = "touch_mode"; // auto | on | off
+    static final String PREF_HUD = "hud_on";       // boolean, default on
 
     private TextView status, helpView;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
-    private Button presetBtn, resBtn, fpsBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private android.os.ParcelFileDescriptor packFd;
     private GameImporter importer;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -205,6 +206,9 @@ public class Launcher extends Activity {
 
         int fps = p.getInt(PREF_FPS, defaultFps());
         fpsBtn.setText(getString(R.string.setting_fps, getString(fps == 30 ? R.string.fps_30 : R.string.fps_60)));
+
+        if (hudBtn != null) hudBtn.setText(getString(R.string.setting_hud,
+                getString(p.getBoolean(PREF_HUD, true) ? R.string.hud_on : R.string.hud_off)));
 
         String touch = p.getString(PREF_TOUCH, "auto");
         int tStr = R.string.touch_auto;
@@ -499,9 +503,16 @@ public class Launcher extends Activity {
             p.edit().putInt(PREF_FPS, next).apply();
             updateSettingButtons();
         });
+        hudBtn = new Button(this);
+        hudBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(PREF_HUD, !p.getBoolean(PREF_HUD, true)).apply();
+            updateSettingButtons();
+        });
         settingsRow1.addView(presetBtn, wp);
         settingsRow1.addView(resBtn, wp);
         settingsRow1.addView(fpsBtn, wp);
+        settingsRow1.addView(hudBtn, wp);
         col.addView(settingsRow1);
 
         LinearLayout settingsRow2 = new LinearLayout(this);
@@ -674,6 +685,7 @@ public class Launcher extends Activity {
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
         i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
+        i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             i.putExtra("vk_driver", "custom");

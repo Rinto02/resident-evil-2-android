@@ -1828,7 +1828,7 @@ static void k32_GetProcessTimes_(CPU *c)
 static void k32_GetProcessHandleCount_(CPU *c) { if (A(1)) wr32(A(1), 64); RET(1); }
 static void k32_QueryFullProcessImageNameW_(CPU *c)
 {
-    static const char *p = "C:\\Game\\re2.exe";
+    static const char *p = "C:\\Game\\SOTTR.exe";
     uint32_t cap = A(3) ? rd32(A(3)) : 0;
     int need = utf8_to_w16(p, NULL, 0);
     if (A(2) && cap >= (uint32_t)need) {

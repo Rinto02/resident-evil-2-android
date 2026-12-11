@@ -8,7 +8,7 @@
 static const uint32_t k_zero_disp = 0;
 
 const w64_modspec_t w64_modspecs[] = {
-    { "re2", "re2.exe", 0x140000000ull, NULL, &k_zero_disp, NULL, 0 },
+    { "sottr", "SOTTR.exe", 0x140000000ull, NULL, &k_zero_disp, NULL, 0 },
 };
 
 const int w64_nmodspecs = (int)(sizeof(w64_modspecs) / sizeof(w64_modspecs[0]));

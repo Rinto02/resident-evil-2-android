@@ -368,6 +368,11 @@ static void method(CPU *c)
             r = (A(2) && apicall_fill_result(A(1), AP(2), AU(3))) ? 1 : 0;
         }
         else if (k == 21) r = (uintptr_t)"english";
+        /* SOTTR (SteamUtils009) calls slot 23 (vtable+0xb8) for
+         * GetSteamUILanguage and strcmp()s the result against its language
+         * table without a NULL check; returning 0 crashed boot after
+         * swapchain creation (guest 0x1401d6286). */
+        else if (k == 23) r = (uintptr_t)"english";
     } else if (!strncmp(ifn, "STEAMAPPS_INTERFACE_VERSION", 27) || !strncmp(ifn, "SteamApps", 9)) {
         if (k == 0 || k == 6) r = 1;                          /* BIsSubscribed, BIsSubscribedApp */
         else if (k == 7 || k == 10 || k == 11) r = 0;         /* BIsDlcInstalled / GetDLCCount / BGetDLCDataByIndex: consistently no DLC */

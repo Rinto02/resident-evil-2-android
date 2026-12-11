@@ -1555,13 +1555,13 @@ static void m_dsign_(CPU *c) { RET((uint32_t)(signbit(FD(0)) ? 1 : 0)); }
 /* ---- UCRT string & ctype ---- */
 static void s_strlen_(CPU *c) { RET(A(0) ? strlen(AS(0)) : 0); }
 static void s_strnlen_(CPU *c) { RET(A(0) ? strnlen(AS(0), (size_t)A(1)) : 0); }
-static void s_strncmp_(CPU *c) { RET((uint32_t)strncmp(AS(0), AS(1), (size_t)A(2))); }
-static void s_strnicmp_(CPU *c) { RET((uint32_t)strncasecmp(AS(0), AS(1), (size_t)A(2))); }
-static void s_strncpy_(CPU *c) { RET((uint64_t)(uintptr_t)strncpy(AP(0), AS(1), (size_t)A(2))); }
-static void s_strncat_(CPU *c) { RET((uint64_t)(uintptr_t)strncat(AP(0), AS(1), (size_t)A(2))); }
-static void s_strpbrk_(CPU *c) { RET((uint64_t)(uintptr_t)strpbrk(AS(0), AS(1))); }
-static void s_strspn_(CPU *c) { RET(strspn(AS(0), AS(1))); }
-static void s_strcspn_(CPU *c) { RET(strcspn(AS(0), AS(1))); }
+static void s_strncmp_(CPU *c) { RET((uint32_t)strncmp(A(0) ? AS(0) : "", A(1) ? AS(1) : "", (size_t)A(2))); }
+static void s_strnicmp_(CPU *c) { RET((uint32_t)strncasecmp(A(0) ? AS(0) : "", A(1) ? AS(1) : "", (size_t)A(2))); }
+static void s_strncpy_(CPU *c) { RET(A(0) ? (uint64_t)(uintptr_t)strncpy(AP(0), A(1) ? AS(1) : "", (size_t)A(2)) : 0); }
+static void s_strncat_(CPU *c) { RET(A(0) ? (uint64_t)(uintptr_t)strncat(AP(0), A(1) ? AS(1) : "", (size_t)A(2)) : 0); }
+static void s_strpbrk_(CPU *c) { RET((A(0) && A(1)) ? (uint64_t)(uintptr_t)strpbrk(AS(0), AS(1)) : 0); }
+static void s_strspn_(CPU *c) { RET((A(0) && A(1)) ? strspn(AS(0), AS(1)) : 0); }
+static void s_strcspn_(CPU *c) { RET((A(0) && A(1)) ? strcspn(AS(0), AS(1)) : 0); }
 static void s_wcsncpy_(CPU *c)
 {
     uint16_t *d = (uint16_t *)AP(0); const uint16_t *s = AW(1); size_t n = (size_t)A(2), i = 0;

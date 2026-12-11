@@ -149,20 +149,24 @@ static void set_new_mode_(CPU *c) { RET(0); }
 
 /* ---- UCRT string ---- */
 static void ucrt_strdup_(CPU *c) { RET(A(0) ? (uint64_t)(uintptr_t)strdup(AS(0)) : 0); }
-static void ucrt_strcmp_(CPU *c) { RET((uint32_t)strcmp(AS(0), AS(1))); }
-static void ucrt_stricmp_(CPU *c) { RET((uint32_t)strcasecmp(AS(0), AS(1))); }
+/* NULL-safe: guest code strcmp()s unchecked host/stub string returns
+ * (e.g. Steam language); treat NULL as "" instead of crashing in libc. */
+static void ucrt_strcmp_(CPU *c) { RET((uint32_t)strcmp(A(0) ? AS(0) : "", A(1) ? AS(1) : "")); }
+static void ucrt_stricmp_(CPU *c) { RET((uint32_t)strcasecmp(A(0) ? AS(0) : "", A(1) ? AS(1) : "")); }
 static void ucrt_tolower_(CPU *c) { RET((uint32_t)tolower(AI(0) & 0xFF)); }
 static void ucrt_iswpunct_(CPU *c) { RET((uint32_t)iswpunct((wint_t)AU(0))); }
 static uint16_t wlow(uint16_t x) { return (x >= 'A' && x <= 'Z') ? (uint16_t)(x + 32) : x; }
 static void ucrt_wcsicmp_(CPU *c)
 {
-    const uint16_t *a = AW(0), *b = AW(1);
+    static const uint16_t empty16;
+    const uint16_t *a = A(0) ? AW(0) : &empty16, *b = A(1) ? AW(1) : &empty16;
     while (*a && *b) { int d = (int)wlow(*a) - (int)wlow(*b); if (d) RET((uint32_t)d); a++; b++; }
     RET((uint32_t)((int)wlow(*a) - (int)wlow(*b)));
 }
 static void ucrt_wcsnicmp_(CPU *c)
 {
-    const uint16_t *a = AW(0), *b = AW(1); size_t n = (size_t)A(2);
+    static const uint16_t empty16;
+    const uint16_t *a = A(0) ? AW(0) : &empty16, *b = A(1) ? AW(1) : &empty16; size_t n = (size_t)A(2);
     for (size_t i = 0; i < n; i++) {
         int d = (int)wlow(a[i]) - (int)wlow(b[i]);
         if (d || !a[i] || !b[i]) RET((uint32_t)d);
@@ -171,7 +175,8 @@ static void ucrt_wcsnicmp_(CPU *c)
 }
 static void ucrt_wcsncmp_(CPU *c)
 {
-    const uint16_t *a = AW(0), *b = AW(1); size_t n = (size_t)A(2);
+    static const uint16_t empty16;
+    const uint16_t *a = A(0) ? AW(0) : &empty16, *b = A(1) ? AW(1) : &empty16; size_t n = (size_t)A(2);
     for (size_t i = 0; i < n; i++) {
         int d = (int)a[i] - (int)b[i];
         if (d || !a[i] || !b[i]) RET((uint32_t)d);

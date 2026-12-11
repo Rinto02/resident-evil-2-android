@@ -195,9 +195,19 @@ static void create_window(CPU *c, int wide)
      * -nolauncher does not skip it. Auto-press Enter so the default item
      * (Play) activates and boot proceeds to renderer creation. */
     if (cls && !strcasecmp(cls->name, "TR11NxApp")) {
-        w64_log("[user32] TR11NxApp launcher window: auto Enter (Play)");
-        q_post(hwnd, 0x0100 /* WM_KEYDOWN */, 0x0D /* VK_RETURN */, 0);
-        q_post(hwnd, 0x0101 /* WM_KEYUP */, 0x0D, 0);
+        /* Only the FIRST TR11NxApp window is the NxApp launcher; the game
+         * reuses the same class for its main window (created after renderer
+         * init, swapchain on it). Auto-Enter there would inject a spurious
+         * Return into the game/menu input. */
+        static int launcher_enter_sent;
+        if (!launcher_enter_sent) {
+            launcher_enter_sent = 1;
+            w64_log("[user32] TR11NxApp launcher window: auto Enter (Play)");
+            q_post(hwnd, 0x0100 /* WM_KEYDOWN */, 0x0D /* VK_RETURN */, 0);
+            q_post(hwnd, 0x0101 /* WM_KEYUP */, 0x0D, 0);
+        } else {
+            w64_log("[user32] TR11NxApp game window (no auto Enter)");
+        }
     }
     RET(hwnd);
 }

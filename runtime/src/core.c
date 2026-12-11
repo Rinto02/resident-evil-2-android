@@ -681,6 +681,14 @@ int w64_load(const char *gamedir)
         for (int k = 0; k < 3; k++) { q = (uint64_t)(uintptr_t)(ldr + 0x10 + 16 * k); memcpy(ldr + 0x10 + 16 * k, &q, 8); memcpy(ldr + 0x18 + 16 * k, &q, 8); }
         q = (uint64_t)(uintptr_t)ldr; memcpy(g_peb + 0x18, &q, 8);
         q = 0x150000ull; memcpy(g_peb + 0x30, &q, 8);   /* ProcessHeap */
+        /* FastPebLock (0x38) and LoaderLock (0x110): RTL_CRITICAL_SECTIONs.
+         * SOTTR's CRT reads PEB->LoaderLock->OwningThread (+0x10) directly to
+         * test whether the current thread holds the loader lock; a NULL
+         * LoaderLock crashed at addr 0x10 after PreInit. Zeroed = unheld. */
+        uint8_t *fpl = calloc(1, 0x28), *ll = calloc(1, 0x28);
+        int32_t lc = -1; memcpy(fpl + 8, &lc, 4); memcpy(ll + 8, &lc, 4); /* LockCount */
+        q = (uint64_t)(uintptr_t)fpl; memcpy(g_peb + 0x38, &q, 8);
+        q = (uint64_t)(uintptr_t)ll; memcpy(g_peb + 0x110, &q, 8);
         uint32_t v;
         v = 10; memcpy(g_peb + 0x118, &v, 4);           /* OSMajorVersion */
         v = 0; memcpy(g_peb + 0x11C, &v, 4);

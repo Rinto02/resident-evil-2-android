@@ -99,8 +99,738 @@ static void bink_should_skip_(CPU *c) { RET(1); }
 /* ---- AnselSDK64.dll (delay): report unavailable ---- */
 static void ansel_available_(CPU *c) { RET(0); }
 
-/* ---- D3DCOMPILER_43.dll ---- */
-static void d3dcompiler_fail_(CPU *c) { RET(0x80004005ull); } /* E_FAIL */
+/* ---- D3DCOMPILER_43/47.dll ----
+ * The game statically imports D3DGetInputSignatureBlob and dereferences
+ * the returned ID3DBlob without checking the HRESULT (0x140337776:
+ * GetBufferSize on a NULL blob after our old E_FAIL stub). Implement the
+ * real thing: parse the DXBC container, extract the signature chunk(s)
+ * and hand back a valid ID3DBlob. The blob holds a minimal DXBC
+ * container wrapping just the signature chunk(s), because the consumer
+ * is ID3D11Device::CreateInputLayout, which (in DXVK) parses a DXBC
+ * container and looks up ISGN; a raw signature chunk is rejected there.
+ * Related entry points the game may resolve dynamically from
+ * d3dcompiler_47.dll are batched here: blob creation, blob parts,
+ * strip, reflection over RDEF/ISGN/OSGN, and honest compile/disassemble
+ * failure with a valid error blob (no HLSL compiler in the runtime). */
+#define D3DC_S_OK        0u
+#define D3DC_E_FAIL      0x80004005u
+#define D3DC_E_NOINTERFACE 0x80004002u
+#define D3DC_E_INVALIDARG  0x80070057u
+#define D3DC_E_OUTOFMEMORY 0x8007000eu
+
+typedef struct d3d_blob {
+    uint64_t vtbl;
+    int32_t refs;
+    uint32_t size;
+    uint8_t data[];
+} d3d_blob_t;
+
+static uint32_t d3dc_rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static void d3dc_wr32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+
+static int d3dc_guid_eq(uint64_t p, const uint8_t g[16])
+{ return p && !memcmp((const void *)(uintptr_t)p, g, 16); }
+static const uint8_t d3dc_iid_unknown[16] =
+    { 0,0,0,0, 0,0, 0,0, 0xC0,0,0,0,0,0,0,0x46 };
+static const uint8_t d3dc_iid_blob[16] = /* ID3DBlob {8BA5FB08-5195-40E2-AC58-0D989C3A0102} */
+    { 0x08,0xFB,0xA5,0x8B, 0x95,0x51, 0xE2,0x40, 0xAC,0x58,0x0D,0x98,0x9C,0x3A,0x01,0x02 };
+static const uint8_t d3dc_iid_refl[16] = /* ID3D11ShaderReflection {0A233719-3960-4578-9D7C-203B8B1D9CC1} */
+    { 0x19,0x37,0x23,0x0A, 0x60,0x39, 0x78,0x45, 0x9D,0x7C,0x20,0x3B,0x8B,0x1D,0x9C,0xC1 };
+
+static void blob_qi_(CPU *c)
+{
+    d3d_blob_t *b = AP(0);
+    if (d3dc_guid_eq(A(1), d3dc_iid_unknown) || d3dc_guid_eq(A(1), d3dc_iid_blob)) {
+        __atomic_add_fetch(&b->refs, 1, __ATOMIC_RELAXED);
+        if (A(2)) wr64(A(2), (uint64_t)(uintptr_t)b);
+        RET(D3DC_S_OK);
+    }
+    if (A(2)) wr64(A(2), 0);
+    RET(D3DC_E_NOINTERFACE);
+}
+static void blob_addref_(CPU *c)
+{ d3d_blob_t *b = AP(0); RET((uint32_t)__atomic_add_fetch(&b->refs, 1, __ATOMIC_RELAXED)); }
+static void blob_release_(CPU *c)
+{
+    d3d_blob_t *b = AP(0);
+    int r = __atomic_sub_fetch(&b->refs, 1, __ATOMIC_RELAXED);
+    if (r <= 0) { free(b); RET(0); }
+    RET((uint32_t)r);
+}
+static void blob_ptr_(CPU *c) { d3d_blob_t *b = AP(0); RET((uint64_t)(uintptr_t)b->data); }
+static void blob_size_(CPU *c) { d3d_blob_t *b = AP(0); RET(b->size); }
+
+static uint64_t d3dc_blob_vtbl(void)
+{
+    static uint64_t vtbl;
+    if (!vtbl) {
+        static const char *names[] = { "ID3DBlob::QueryInterface", "ID3DBlob::AddRef",
+            "ID3DBlob::Release", "ID3DBlob::GetBufferPointer", "ID3DBlob::GetBufferSize" };
+        w64_fn fns[] = { blob_qi_, blob_addref_, blob_release_, blob_ptr_, blob_size_ };
+        uint64_t *v = calloc(5, 8);
+        for (int i = 0; i < 5; i++) v[i] = w64_hostfn(names[i], fns[i]);
+        vtbl = (uint64_t)(uintptr_t)v;
+    }
+    return vtbl;
+}
+static d3d_blob_t *d3dc_mkblob(const void *data, uint32_t size)
+{
+    d3d_blob_t *b = malloc(sizeof *b + (size ? size : 1));
+    if (!b) return NULL;
+    b->vtbl = d3dc_blob_vtbl(); b->refs = 1; b->size = size;
+    if (data && size) memcpy(b->data, data, size);
+    else if (size) memset(b->data, 0, size);
+    return b;
+}
+/* Write blob to *out (guest ptr in arg idx); returns HRESULT. */
+static uint32_t d3dc_out_blob(CPU *c, int idx, const void *data, uint32_t size)
+{
+    if (!A(idx)) return D3DC_E_INVALIDARG;
+    d3d_blob_t *b = d3dc_mkblob(data, size);
+    if (!b) { wr64(A(idx), 0); return D3DC_E_OUTOFMEMORY; }
+    wr64(A(idx), (uint64_t)(uintptr_t)b);
+    return D3DC_S_OK;
+}
+
+/* ---- DXBC container parsing ---- */
+typedef struct { const uint8_t *data; uint32_t size; char fourcc[5]; } dxbc_chunk_t;
+
+static int dxbc_is_container(const uint8_t *src, uint32_t size)
+{ return src && size >= 32 && !memcmp(src, "DXBC", 4); }
+
+static int dxbc_find_chunk(const uint8_t *src, uint32_t size, const char *fourcc,
+                           dxbc_chunk_t *out)
+{
+    if (!dxbc_is_container(src, size)) return 0;
+    uint32_t total = d3dc_rd32(src + 24), n = d3dc_rd32(src + 28);
+    if (total > size || n > 64 || 32 + n * 4 > size) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t off = d3dc_rd32(src + 32 + i * 4);
+        if (off + 8 > size) continue;
+        uint32_t csz = d3dc_rd32(src + off + 4);
+        if (off + 8 + csz > size) continue;
+        if (!memcmp(src + off, fourcc, 4)) {
+            out->data = src + off + 8; out->size = csz;
+            memcpy(out->fourcc, fourcc, 5);
+            return 1;
+        }
+    }
+    return 0;
+}
+/* Signature chunk, accepting the SM5.1 variants too. */
+static int dxbc_find_sig(const uint8_t *src, uint32_t size, int output, dxbc_chunk_t *out)
+{
+    return dxbc_find_chunk(src, size, output ? "OSGN" : "ISGN", out) ||
+           dxbc_find_chunk(src, size, output ? "OSG1" : "ISG1", out);
+}
+/* Minimal DXBC container wrapping the given chunks (checksum zeroed;
+ * DXVK's container parser does not verify it). */
+static uint32_t dxbc_wrap_blob(CPU *c, int idx, const dxbc_chunk_t *chunks, int n)
+{
+    uint32_t total = 32 + (uint32_t)n * 4;
+    for (int i = 0; i < n; i++) total += 8 + chunks[i].size;
+    uint8_t *buf = calloc(1, total);
+    if (!buf) return D3DC_E_OUTOFMEMORY;
+    memcpy(buf, "DXBC", 4);
+    d3dc_wr32(buf + 20, 1); /* container version */
+    d3dc_wr32(buf + 24, total);
+    d3dc_wr32(buf + 28, (uint32_t)n);
+    uint32_t off = 32 + (uint32_t)n * 4;
+    for (int i = 0; i < n; i++) {
+        d3dc_wr32(buf + 32 + i * 4, off);
+        memcpy(buf + off, chunks[i].fourcc, 4);
+        d3dc_wr32(buf + off + 4, chunks[i].size);
+        memcpy(buf + off + 8, chunks[i].data, chunks[i].size);
+        off += 8 + chunks[i].size;
+    }
+    uint32_t hr = d3dc_out_blob(c, idx, buf, total);
+    free(buf);
+    return hr;
+}
+static void d3dc_sig_blob(CPU *c, int want_in, int want_out, int patch)
+{
+    const uint8_t *src = AP(0);
+    uint32_t size = (uint32_t)A(1);
+    if (!src || !A(2)) RET(D3DC_E_INVALIDARG);
+    wr64(A(2), 0);
+    if (!dxbc_is_container(src, size)) {
+        /* Already a raw signature: hand it back unchanged. */
+        if (size >= 8) RET(d3dc_out_blob(c, 2, src, size));
+        RET(D3DC_E_FAIL);
+    }
+    dxbc_chunk_t chunks[3]; int n = 0;
+    if (want_in && dxbc_find_sig(src, size, 0, &chunks[n])) n++;
+    if (want_out && dxbc_find_sig(src, size, 1, &chunks[n])) n++;
+    if (patch && dxbc_find_chunk(src, size, "PSG1", &chunks[n])) n++;
+    if (!n) {
+        w64_log("[d3dcompiler] signature blob: no %s chunk in %u-byte shader",
+                want_in ? "ISGN" : "OSGN", size);
+        RET(D3DC_E_FAIL);
+    }
+    uint32_t hr = dxbc_wrap_blob(c, 2, chunks, n);
+    w64_log("[d3dcompiler] signature blob: %d chunk(s), first %s %u bytes -> hr 0x%x",
+            n, chunks[0].fourcc, chunks[0].size, hr);
+    RET(hr);
+}
+static void d3d_get_input_sig_(CPU *c)  { d3dc_sig_blob(c, 1, 0, 0); }
+static void d3d_get_output_sig_(CPU *c) { d3dc_sig_blob(c, 0, 1, 0); }
+static void d3d_get_inout_sig_(CPU *c)  { d3dc_sig_blob(c, 1, 1, 1); }
+
+static void d3d_create_blob_(CPU *c) /* (size, ppBlob) */
+{
+    if (!A(1)) RET(D3DC_E_INVALIDARG);
+    wr64(A(1), 0);
+    RET(d3dc_out_blob(c, 1, NULL, (uint32_t)A(0)));
+}
+
+/* D3D_BLOB_PART -> chunk fourcc (NULL = signature handling above). */
+static const char *d3dc_part_fourcc(uint32_t part)
+{
+    switch (part) {
+    case 5:  return "STAT"; /* DEBUG_INFO (legacy) */
+    case 6:  return "SHDR"; /* LEGACY_SHADER */
+    case 9:  return "SPDB"; /* PDB */
+    case 10: return "PRIV"; /* PRIVATE_DATA */
+    case 11: return "RTS0"; /* ROOT_SIGNATURE */
+    case 12: return "ILDN"; /* DEBUG_NAME */
+    default: return NULL;
+    }
+}
+static void d3d_get_blob_part_(CPU *c) /* (data, size, part, flags, ppBlob) */
+{
+    const uint8_t *src = AP(0);
+    uint32_t size = (uint32_t)A(1), part = (uint32_t)A(2);
+    if (!src || !A(4)) RET(D3DC_E_INVALIDARG);
+    wr64(A(4), 0);
+    if (part <= 4) { /* input/output/patch/all signatures */
+        dxbc_chunk_t chunks[3]; int n = 0;
+        if ((part == 0 || part == 2 || part == 4) && dxbc_find_sig(src, size, 0, &chunks[n])) n++;
+        if ((part == 1 || part == 2 || part == 4) && dxbc_find_sig(src, size, 1, &chunks[n])) n++;
+        if ((part == 3 || part == 4) && dxbc_find_chunk(src, size, "PSG1", &chunks[n])) n++;
+        if (!n) RET(D3DC_E_FAIL);
+        RET(dxbc_wrap_blob(c, 4, chunks, n));
+    }
+    const char *fcc = d3dc_part_fourcc(part);
+    dxbc_chunk_t ch;
+    if (!fcc || !dxbc_find_chunk(src, size, fcc, &ch)) RET(D3DC_E_FAIL);
+    RET(d3dc_out_blob(c, 4, ch.data, ch.size));
+}
+static void d3d_set_blob_part_(CPU *c) /* (data, size, part, flags, partData, partSize, ppBlob) */
+{
+    const uint8_t *src = AP(0), *pdata = AP(4);
+    uint32_t size = (uint32_t)A(1), part = (uint32_t)A(2), psize = (uint32_t)A(5);
+    if (!src || !A(6) || !dxbc_is_container(src, size)) RET(D3DC_E_INVALIDARG);
+    wr64(A(6), 0);
+    const char *fcc = part == 0 ? "ISGN" : part == 1 ? "OSGN" : part == 3 ? "PSG1"
+                      : d3dc_part_fourcc(part);
+    if (!fcc) RET(D3DC_E_FAIL);
+    /* Rebuild: keep every chunk, replacing (or appending) the part chunk.
+     * pdata may be a wrapped container from GetBlobPart; unwrap it. */
+    dxbc_chunk_t repl;
+    if (pdata && dxbc_find_chunk(pdata, psize, fcc, &repl)) { pdata = repl.data; psize = repl.size; }
+    uint32_t n = d3dc_rd32(src + 28);
+    if (n > 64) RET(D3DC_E_FAIL);
+    dxbc_chunk_t chunks[65]; int m = 0, replaced = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t off = d3dc_rd32(src + 32 + i * 4);
+        if (off + 8 > size) continue;
+        uint32_t csz = d3dc_rd32(src + off + 4);
+        if (off + 8 + csz > size) continue;
+        memcpy(chunks[m].fourcc, src + off, 4); chunks[m].fourcc[4] = 0;
+        if (!memcmp(src + off, fcc, 4) && pdata) {
+            chunks[m].data = pdata; chunks[m].size = psize; replaced = 1;
+        } else { chunks[m].data = src + off + 8; chunks[m].size = csz; }
+        m++;
+    }
+    if (!replaced && pdata) {
+        memcpy(chunks[m].fourcc, fcc, 5); chunks[m].data = pdata; chunks[m].size = psize; m++;
+    }
+    RET(dxbc_wrap_blob(c, 6, chunks, m));
+}
+static void d3d_strip_shader_(CPU *c) /* (data, size, flags, ppBlob) */
+{
+    const uint8_t *src = AP(0);
+    uint32_t size = (uint32_t)A(1), flags = (uint32_t)A(2);
+    if (!src || !A(3) || !dxbc_is_container(src, size)) RET(D3DC_E_INVALIDARG);
+    wr64(A(3), 0);
+    uint32_t n = d3dc_rd32(src + 28);
+    if (n > 64) RET(D3DC_E_FAIL);
+    dxbc_chunk_t chunks[64]; int m = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t off = d3dc_rd32(src + 32 + i * 4);
+        if (off + 8 > size) continue;
+        uint32_t csz = d3dc_rd32(src + off + 4);
+        if (off + 8 + csz > size) continue;
+        const char *f = (const char *)src + off;
+        if ((flags & 1) && !memcmp(f, "RDEF", 4)) continue;  /* REFLECTION_DATA */
+        if ((flags & 2) && !memcmp(f, "STAT", 4)) continue;  /* DEBUG_INFO */
+        if ((flags & 8) && !memcmp(f, "PRIV", 4)) continue;  /* PRIVATE_DATA */
+        if ((flags & 0x10) && !memcmp(f, "RTS0", 4)) continue; /* ROOT_SIGNATURE */
+        memcpy(chunks[m].fourcc, f, 4); chunks[m].fourcc[4] = 0;
+        chunks[m].data = src + off + 8; chunks[m].size = csz; m++;
+    }
+    RET(dxbc_wrap_blob(c, 3, chunks, m));
+}
+
+/* No HLSL compiler / disassembler in the runtime: fail honestly but
+ * always leave a valid error blob so unchecked derefs cannot crash. */
+static void d3d_compile_(CPU *c)
+{   /* (src, len, name, defines, include, entry, target, flags1, flags2, ppCode, ppErrors) */
+    w64_log("[d3dcompiler] D3DCompile(%s, %s) unsupported",
+            A(5) ? AS(5) : "?", A(6) ? AS(6) : "?");
+    if (A(9)) wr64(A(9), 0);
+    static const char msg[] = "D3DCompile is not available in this runtime\n";
+    if (A(10)) d3dc_out_blob(c, 10, msg, sizeof msg);
+    RET(D3DC_E_FAIL);
+}
+static void d3d_disassemble_(CPU *c) /* (data, size, flags, comments, ppBlob) */
+{
+    static const char msg[] = "// D3DDisassemble is not available in this runtime\n";
+    if (!A(4)) RET(D3DC_E_INVALIDARG);
+    RET(d3dc_out_blob(c, 4, msg, sizeof msg));
+}
+static void d3d_preprocess_(CPU *c) /* (src, len, name, defines, include, ppText, ppErrors) */
+{
+    if (A(5)) wr64(A(5), 0);
+    static const char msg[] = "D3DPreprocess is not available in this runtime\n";
+    if (A(6)) d3dc_out_blob(c, 6, msg, sizeof msg);
+    RET(D3DC_E_FAIL);
+}
+
+/* ---- ID3D11ShaderReflection over RDEF/ISGN/OSGN ---- */
+typedef struct d3d_refl {
+    uint64_t vtbl;
+    int32_t refs;
+    uint32_t size;
+    uint8_t data[]; /* owned copy of the shader bytecode */
+} d3d_refl_t;
+typedef struct { uint64_t vtbl; int32_t refs; d3d_refl_t *refl; int32_t index, var; } d3d_sub_t;
+
+static const uint8_t *refl_chunk(d3d_refl_t *r, const char *fcc, uint32_t *size)
+{
+    dxbc_chunk_t ch;
+    if (!dxbc_find_chunk(r->data, r->size, fcc, &ch)) return NULL;
+    if (size) *size = ch.size;
+    return ch.data;
+}
+static const char *refl_str(const uint8_t *chunk, uint32_t csize, uint32_t off)
+{
+    if (!chunk || off >= csize) return "";
+    return (const char *)chunk + off;
+}
+static void refl_qi_(CPU *c)
+{
+    d3d_refl_t *r = AP(0);
+    if (d3dc_guid_eq(A(1), d3dc_iid_unknown) || d3dc_guid_eq(A(1), d3dc_iid_refl)) {
+        __atomic_add_fetch(&r->refs, 1, __ATOMIC_RELAXED);
+        if (A(2)) wr64(A(2), (uint64_t)(uintptr_t)r);
+        RET(D3DC_S_OK);
+    }
+    if (A(2)) wr64(A(2), 0);
+    RET(D3DC_E_NOINTERFACE);
+}
+static void refl_addref_(CPU *c)
+{ d3d_refl_t *r = AP(0); RET((uint32_t)__atomic_add_fetch(&r->refs, 1, __ATOMIC_RELAXED)); }
+static void refl_release_(CPU *c)
+{
+    d3d_refl_t *r = AP(0);
+    int n = __atomic_sub_fetch(&r->refs, 1, __ATOMIC_RELAXED);
+    if (n <= 0) { free(r); RET(0); }
+    RET((uint32_t)n);
+}
+static uint32_t sig_count(const uint8_t *chunk, uint32_t csize)
+{ return chunk && csize >= 8 ? d3dc_rd32(chunk) : 0; }
+
+static void refl_get_desc_(CPU *c) /* (this, D3D11_SHADER_DESC*) */
+{
+    d3d_refl_t *r = AP(0);
+    uint64_t d = A(1);
+    if (!d) RET(D3DC_E_INVALIDARG);
+    memset((void *)(uintptr_t)d, 0, 160);
+    uint32_t rsz = 0, isz = 0, osz = 0, ssz = 0;
+    const uint8_t *rdef = refl_chunk(r, "RDEF", &rsz);
+    const uint8_t *isgn = refl_chunk(r, "ISGN", &isz);
+    if (!isgn) isgn = refl_chunk(r, "ISG1", &isz);
+    const uint8_t *osgn = refl_chunk(r, "OSGN", &osz);
+    if (!osgn) osgn = refl_chunk(r, "OSG1", &osz);
+    const uint8_t *shdr = refl_chunk(r, "SHDR", &ssz);
+    if (!shdr) shdr = refl_chunk(r, "SHEX", &ssz);
+    if (shdr && ssz >= 4) wr32(d + 0, d3dc_rd32(shdr));       /* Version */
+    static const char creator[] = "";
+    wr64(d + 8, (uint64_t)(uintptr_t)creator);                 /* Creator */
+    if (rdef && rsz >= 16) {
+        wr32(d + 20, d3dc_rd32(rdef + 0));                     /* ConstantBuffers */
+        wr32(d + 24, d3dc_rd32(rdef + 8));                     /* BoundResources */
+    }
+    wr32(d + 28, sig_count(isgn, isz));                        /* InputParameters */
+    wr32(d + 32, sig_count(osgn, osz));                        /* OutputParameters */
+    RET(D3DC_S_OK);
+}
+static uint64_t d3dc_sub_vtbl(int kind); /* 0 cbuffer, 1 variable, 2 type */
+static void *refl_sub(d3d_refl_t *r, int kind, int32_t index, int32_t var)
+{
+    d3d_sub_t *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    s->vtbl = d3dc_sub_vtbl(kind); s->refs = 1; s->refl = r; s->index = index; s->var = var;
+    return s;
+}
+static void sub_qi_(CPU *c)
+{
+    d3d_sub_t *s = AP(0);
+    if (d3dc_guid_eq(A(1), d3dc_iid_unknown)) {
+        __atomic_add_fetch(&s->refs, 1, __ATOMIC_RELAXED);
+        if (A(2)) wr64(A(2), (uint64_t)(uintptr_t)s);
+        RET(D3DC_S_OK);
+    }
+    if (A(2)) wr64(A(2), 0);
+    RET(D3DC_E_NOINTERFACE);
+}
+static void sub_addref_(CPU *c)
+{ d3d_sub_t *s = AP(0); RET((uint32_t)__atomic_add_fetch(&s->refs, 1, __ATOMIC_RELAXED)); }
+static void sub_release_(CPU *c)
+{
+    d3d_sub_t *s = AP(0);
+    int n = __atomic_sub_fetch(&s->refs, 1, __ATOMIC_RELAXED);
+    if (n <= 0) { free(s); RET(0); }
+    RET((uint32_t)n);
+}
+/* RDEF constant-buffer descriptor (24 bytes) or NULL. */
+static const uint8_t *rdef_cb(d3d_refl_t *r, int32_t index, uint32_t *rsz_out)
+{
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(r, "RDEF", &rsz);
+    if (rsz_out) *rsz_out = rsz;
+    if (!rdef || rsz < 16 || index < 0 || (uint32_t)index >= d3dc_rd32(rdef)) return NULL;
+    uint32_t off = d3dc_rd32(rdef + 4) + (uint32_t)index * 24;
+    if (off + 24 > rsz) return NULL;
+    return rdef + off;
+}
+static void refl_cb_by_index_(CPU *c)
+{
+    d3d_refl_t *r = AP(0);
+    RET((uint64_t)(uintptr_t)refl_sub(r, 0, AI(1), 0));
+}
+static void refl_cb_by_name_(CPU *c)
+{
+    d3d_refl_t *r = AP(0);
+    const char *name = AS(1);
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(r, "RDEF", &rsz);
+    if (rdef && name && rsz >= 16)
+        for (uint32_t i = 0; i < d3dc_rd32(rdef); i++) {
+            const uint8_t *cb = rdef_cb(r, (int32_t)i, NULL);
+            if (cb && !strcmp(refl_str(rdef, rsz, d3dc_rd32(cb)), name))
+                RET((uint64_t)(uintptr_t)refl_sub(r, 0, (int32_t)i, 0));
+        }
+    RET((uint64_t)(uintptr_t)refl_sub(r, 0, -1, 0)); /* invalid cbuffer, desc fails */
+}
+static void cb_get_desc_(CPU *c) /* D3D11_SHADER_BUFFER_DESC: name,type,variables,size,flags */
+{
+    d3d_sub_t *s = AP(0);
+    uint64_t d = A(1);
+    if (!d) RET(D3DC_E_INVALIDARG);
+    memset((void *)(uintptr_t)d, 0, 24);
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(s->refl, "RDEF", &rsz);
+    const uint8_t *cb = rdef_cb(s->refl, s->index, NULL);
+    if (!cb) RET(D3DC_E_FAIL);
+    wr64(d + 0, (uint64_t)(uintptr_t)refl_str(rdef, rsz, d3dc_rd32(cb)));
+    wr32(d + 8, d3dc_rd32(cb + 20));   /* Type */
+    wr32(d + 12, d3dc_rd32(cb + 4));   /* Variables */
+    wr32(d + 16, d3dc_rd32(cb + 12));  /* Size */
+    wr32(d + 20, d3dc_rd32(cb + 16));  /* Flags */
+    RET(D3DC_S_OK);
+}
+static void cb_var_by_index_(CPU *c)
+{
+    d3d_sub_t *s = AP(0);
+    RET((uint64_t)(uintptr_t)refl_sub(s->refl, 1, s->index, AI(1)));
+}
+static void cb_var_by_name_(CPU *c)
+{
+    d3d_sub_t *s = AP(0);
+    const char *name = AS(1);
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(s->refl, "RDEF", &rsz);
+    const uint8_t *cb = rdef_cb(s->refl, s->index, NULL);
+    if (cb && name) {
+        uint32_t vars = d3dc_rd32(cb + 4), voff = d3dc_rd32(cb + 8);
+        for (uint32_t i = 0; i < vars && voff + i * 24 + 24 <= rsz; i++)
+            if (!strcmp(refl_str(rdef, rsz, d3dc_rd32(rdef + voff + i * 24)), name))
+                RET((uint64_t)(uintptr_t)refl_sub(s->refl, 1, s->index, (int32_t)i));
+    }
+    RET((uint64_t)(uintptr_t)refl_sub(s->refl, 1, s->index, -1));
+}
+/* RDEF variable descriptor (24 bytes) or NULL. */
+static const uint8_t *rdef_var(d3d_sub_t *s, uint32_t *rsz_out)
+{
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(s->refl, "RDEF", &rsz);
+    if (rsz_out) *rsz_out = rsz;
+    const uint8_t *cb = rdef_cb(s->refl, s->index, NULL);
+    if (!cb || s->var < 0 || (uint32_t)s->var >= d3dc_rd32(cb + 4)) return NULL;
+    uint32_t off = d3dc_rd32(cb + 8) + (uint32_t)s->var * 24;
+    if (off + 24 > rsz) return NULL;
+    return rdef + off;
+}
+static void var_get_desc_(CPU *c) /* D3D11_SHADER_VARIABLE_DESC (40 bytes) */
+{
+    d3d_sub_t *s = AP(0);
+    uint64_t d = A(1);
+    if (!d) RET(D3DC_E_INVALIDARG);
+    memset((void *)(uintptr_t)d, 0, 40);
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(s->refl, "RDEF", &rsz);
+    const uint8_t *v = rdef_var(s, NULL);
+    if (!v) RET(D3DC_E_FAIL);
+    wr64(d + 0, (uint64_t)(uintptr_t)refl_str(rdef, rsz, d3dc_rd32(v)));
+    wr32(d + 8, d3dc_rd32(v + 4));    /* StartOffset */
+    wr32(d + 12, d3dc_rd32(v + 8));   /* Size */
+    wr32(d + 16, d3dc_rd32(v + 12));  /* Flags */
+    RET(D3DC_S_OK);
+}
+static void var_get_type_(CPU *c)
+{
+    d3d_sub_t *s = AP(0);
+    RET((uint64_t)(uintptr_t)refl_sub(s->refl, 2, s->index, s->var));
+}
+static void var_get_buffer_(CPU *c)
+{
+    d3d_sub_t *s = AP(0);
+    RET((uint64_t)(uintptr_t)refl_sub(s->refl, 0, s->index, 0));
+}
+static void type_get_desc_(CPU *c) /* D3D11_SHADER_TYPE_DESC (40 bytes) */
+{
+    d3d_sub_t *s = AP(0);
+    uint64_t d = A(1);
+    if (!d) RET(D3DC_E_INVALIDARG);
+    memset((void *)(uintptr_t)d, 0, 40);
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(s->refl, "RDEF", &rsz);
+    const uint8_t *v = rdef_var(s, NULL);
+    if (!v) RET(D3DC_E_FAIL);
+    uint32_t toff = d3dc_rd32(v + 16);
+    if (toff + 16 > rsz) RET(D3DC_E_FAIL);
+    const uint8_t *t = rdef + toff; /* u16 class,type,rows,columns,elements,members */
+    for (int i = 0; i < 6; i++) {
+        uint16_t f; memcpy(&f, t + i * 2, 2);
+        wr32(d + i * 4, f);
+    }
+    static const char empty[] = "";
+    wr64(d + 32, (uint64_t)(uintptr_t)empty); /* Name */
+    RET(D3DC_S_OK);
+}
+static void type_member_by_index_(CPU *c)
+{   /* member types share the variable slot; desc via type_get_desc_ is approximate */
+    d3d_sub_t *s = AP(0);
+    RET((uint64_t)(uintptr_t)refl_sub(s->refl, 2, s->index, s->var));
+}
+static void type_member_by_name_(CPU *c) { type_member_by_index_(c); }
+static void type_member_name_(CPU *c)
+{
+    d3d_sub_t *s = AP(0);
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(s->refl, "RDEF", &rsz);
+    const uint8_t *v = rdef_var(s, NULL);
+    if (v) {
+        uint32_t toff = d3dc_rd32(v + 16);
+        if (toff + 16 <= rsz) {
+            uint16_t members; memcpy(&members, rdef + toff + 10, 2);
+            uint32_t moff = d3dc_rd32(rdef + toff + 12);
+            if (AI(1) >= 0 && AI(1) < members && moff + (uint32_t)AI(1) * 12 + 12 <= rsz)
+                RET((uint64_t)(uintptr_t)refl_str(rdef, rsz,
+                        d3dc_rd32(rdef + moff + (uint32_t)AI(1) * 12)));
+        }
+    }
+    static const char empty[] = "";
+    RET((uint64_t)(uintptr_t)empty);
+}
+static uint64_t d3dc_sub_vtbl(int kind)
+{
+    static uint64_t vtbl[3];
+    if (!vtbl[kind]) {
+        const char *names[7];
+        w64_fn fns[7];
+        int n;
+        names[0] = "ID3D11ShaderReflectionSub::QueryInterface";
+        names[1] = "ID3D11ShaderReflectionSub::AddRef";
+        names[2] = "ID3D11ShaderReflectionSub::Release";
+        fns[0] = sub_qi_; fns[1] = sub_addref_; fns[2] = sub_release_;
+        if (kind == 0) {
+            names[3] = "ID3D11ShaderReflectionConstantBuffer::GetDesc";
+            names[4] = "ID3D11ShaderReflectionConstantBuffer::GetVariableByIndex";
+            names[5] = "ID3D11ShaderReflectionConstantBuffer::GetVariableByName";
+            fns[3] = cb_get_desc_; fns[4] = cb_var_by_index_; fns[5] = cb_var_by_name_; n = 6;
+        } else if (kind == 1) {
+            names[3] = "ID3D11ShaderReflectionVariable::GetDesc";
+            names[4] = "ID3D11ShaderReflectionVariable::GetType";
+            names[5] = "ID3D11ShaderReflectionVariable::GetBuffer";
+            names[6] = "ID3D11ShaderReflectionVariable::GetInterfaceSlot";
+            fns[3] = var_get_desc_; fns[4] = var_get_type_; fns[5] = var_get_buffer_;
+            fns[6] = ret_zero_; n = 7;
+        } else {
+            names[3] = "ID3D11ShaderReflectionType::GetDesc";
+            names[4] = "ID3D11ShaderReflectionType::GetMemberTypeByIndex";
+            names[5] = "ID3D11ShaderReflectionType::GetMemberTypeByName";
+            names[6] = "ID3D11ShaderReflectionType::GetMemberTypeName";
+            fns[3] = type_get_desc_; fns[4] = type_member_by_index_;
+            fns[5] = type_member_by_name_; fns[6] = type_member_name_; n = 7;
+        }
+        uint64_t *v = calloc((size_t)n, 8);
+        for (int i = 0; i < n; i++) v[i] = w64_hostfn(names[i], fns[i]);
+        vtbl[kind] = (uint64_t)(uintptr_t)v;
+    }
+    return vtbl[kind];
+}
+static void refl_resource_desc_(CPU *c) /* (this, index, D3D11_SHADER_INPUT_BIND_DESC*) */
+{
+    d3d_refl_t *r = AP(0);
+    uint64_t d = A(2);
+    if (!d) RET(D3DC_E_INVALIDARG);
+    memset((void *)(uintptr_t)d, 0, 40);
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(r, "RDEF", &rsz);
+    if (!rdef || rsz < 16 || AI(1) < 0 || (uint32_t)AI(1) >= d3dc_rd32(rdef + 8))
+        RET(D3DC_E_FAIL);
+    uint32_t off = d3dc_rd32(rdef + 12) + (uint32_t)AI(1) * 32;
+    if (off + 32 > rsz) RET(D3DC_E_FAIL);
+    const uint8_t *b = rdef + off; /* name,type,return,dimension,samples,bind,count,flags */
+    wr64(d + 0, (uint64_t)(uintptr_t)refl_str(rdef, rsz, d3dc_rd32(b)));
+    wr32(d + 8, d3dc_rd32(b + 4));    /* Type */
+    wr32(d + 12, d3dc_rd32(b + 20));  /* BindPoint */
+    wr32(d + 16, d3dc_rd32(b + 24));  /* BindCount */
+    wr32(d + 20, d3dc_rd32(b + 28));  /* Flags */
+    wr32(d + 24, d3dc_rd32(b + 8));   /* ReturnType */
+    wr32(d + 28, d3dc_rd32(b + 12));  /* Dimension */
+    wr32(d + 32, d3dc_rd32(b + 16));  /* NumSamples */
+    RET(D3DC_S_OK);
+}
+static void refl_resource_by_name_(CPU *c) /* (this, name, desc*) */
+{
+    d3d_refl_t *r = AP(0);
+    const char *name = AS(1);
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(r, "RDEF", &rsz);
+    if (rdef && name && rsz >= 16)
+        for (uint32_t i = 0; i < d3dc_rd32(rdef + 8); i++) {
+            uint32_t off = d3dc_rd32(rdef + 12) + i * 32;
+            if (off + 32 <= rsz && !strcmp(refl_str(rdef, rsz, d3dc_rd32(rdef + off)), name)) {
+                uint64_t desc = A(2); /* reuse resource_desc with index in rdx */
+                c->rdx = i; c->r8 = desc;
+                refl_resource_desc_(c);
+                return;
+            }
+        }
+    RET(D3DC_E_FAIL);
+}
+static void refl_param_desc(CPU *c, int output)
+{
+    d3d_refl_t *r = AP(0);
+    uint64_t d = A(2);
+    if (!d) RET(D3DC_E_INVALIDARG);
+    memset((void *)(uintptr_t)d, 0, 40);
+    uint32_t csz = 0;
+    const uint8_t *chunk = refl_chunk(r, output ? "OSGN" : "ISGN", &csz);
+    int elem = 24;
+    if (!chunk) { chunk = refl_chunk(r, output ? "OSG1" : "ISG1", &csz); elem = 32; }
+    if (!chunk || AI(1) < 0 || (uint32_t)AI(1) >= sig_count(chunk, csz)) RET(D3DC_E_FAIL);
+    uint32_t off = d3dc_rd32(chunk + 4) + (uint32_t)AI(1) * (uint32_t)elem;
+    if (off + 24 > csz) RET(D3DC_E_FAIL);
+    const uint8_t *e = chunk + off;
+    wr64(d + 0, (uint64_t)(uintptr_t)refl_str(chunk, csz, d3dc_rd32(e)));
+    wr32(d + 8, d3dc_rd32(e + 4));    /* SemanticIndex */
+    wr32(d + 12, d3dc_rd32(e + 16));  /* Register */
+    wr32(d + 16, d3dc_rd32(e + 8));   /* SystemValueType */
+    wr32(d + 20, d3dc_rd32(e + 12));  /* ComponentType */
+    *(uint8_t *)(uintptr_t)(d + 24) = e[20]; /* Mask */
+    *(uint8_t *)(uintptr_t)(d + 25) = e[21]; /* ReadWriteMask */
+    if (elem == 32 && off + 32 <= csz) {
+        wr32(d + 28, d3dc_rd32(e + 24)); /* Stream */
+        wr32(d + 32, d3dc_rd32(e + 28)); /* MinPrecision */
+    }
+    RET(D3DC_S_OK);
+}
+static void refl_input_desc_(CPU *c)  { refl_param_desc(c, 0); }
+static void refl_output_desc_(CPU *c) { refl_param_desc(c, 1); }
+static void refl_patch_desc_(CPU *c)  { refl_param_desc(c, 1); }
+static void refl_var_by_name_(CPU *c) /* search all constant buffers */
+{
+    d3d_refl_t *r = AP(0);
+    const char *name = AS(1);
+    uint32_t rsz = 0;
+    const uint8_t *rdef = refl_chunk(r, "RDEF", &rsz);
+    if (rdef && name && rsz >= 16)
+        for (uint32_t i = 0; i < d3dc_rd32(rdef); i++) {
+            const uint8_t *cb = rdef_cb(r, (int32_t)i, NULL);
+            if (!cb) continue;
+            uint32_t vars = d3dc_rd32(cb + 4), voff = d3dc_rd32(cb + 8);
+            for (uint32_t v = 0; v < vars && voff + v * 24 + 24 <= rsz; v++)
+                if (!strcmp(refl_str(rdef, rsz, d3dc_rd32(rdef + voff + v * 24)), name))
+                    RET((uint64_t)(uintptr_t)refl_sub(r, 1, (int32_t)i, (int32_t)v));
+        }
+    RET((uint64_t)(uintptr_t)refl_sub(r, 1, -1, -1));
+}
+static void refl_min_feature_(CPU *c) /* (this, D3D_FEATURE_LEVEL*) */
+{
+    if (A(1)) wr32(A(1), 0xb000); /* 11_0 */
+    RET(D3DC_S_OK);
+}
+static void refl_thread_group_(CPU *c) /* (this, x*, y*, z*) */
+{
+    if (A(1)) wr32(A(1), 1);
+    if (A(2)) wr32(A(2), 1);
+    if (A(3)) wr32(A(3), 1);
+    RET(D3DC_S_OK);
+}
+static uint64_t d3dc_refl_vtbl(void)
+{
+    static uint64_t vtbl;
+    if (!vtbl) {
+        static const char *names[] = {
+            "ID3D11ShaderReflection::QueryInterface", "ID3D11ShaderReflection::AddRef",
+            "ID3D11ShaderReflection::Release", "ID3D11ShaderReflection::GetDesc",
+            "ID3D11ShaderReflection::GetConstantBufferByIndex",
+            "ID3D11ShaderReflection::GetConstantBufferByName",
+            "ID3D11ShaderReflection::GetResourceBindingDesc",
+            "ID3D11ShaderReflection::GetInputParameterDesc",
+            "ID3D11ShaderReflection::GetOutputParameterDesc",
+            "ID3D11ShaderReflection::GetPatchConstantParameterDesc",
+            "ID3D11ShaderReflection::GetFunctionParameterDesc",
+            "ID3D11ShaderReflection::GetVariableByName",
+            "ID3D11ShaderReflection::GetResourceBindingDescByName",
+            "ID3D11ShaderReflection::GetMovInstructionCount",
+            "ID3D11ShaderReflection::GetMovcInstructionCount",
+            "ID3D11ShaderReflection::GetConversionInstructionCount",
+            "ID3D11ShaderReflection::GetBitwiseInstructionCount",
+            "ID3D11ShaderReflection::GetMinFeatureLevel",
+            "ID3D11ShaderReflection::GetThreadGroupSize",
+            "ID3D11ShaderReflection::GetRequiresFlags" };
+        w64_fn fns[] = { refl_qi_, refl_addref_, refl_release_, refl_get_desc_,
+            refl_cb_by_index_, refl_cb_by_name_, refl_resource_desc_,
+            refl_input_desc_, refl_output_desc_, refl_patch_desc_, refl_input_desc_,
+            refl_var_by_name_, refl_resource_by_name_, ret_zero_, ret_zero_, ret_zero_,
+            ret_zero_, refl_min_feature_, refl_thread_group_, ret_zero_ };
+        uint64_t *v = calloc(20, 8);
+        for (int i = 0; i < 20; i++) v[i] = w64_hostfn(names[i], fns[i]);
+        vtbl = (uint64_t)(uintptr_t)v;
+    }
+    return vtbl;
+}
+static void d3d_reflect_(CPU *c) /* (data, size, iid, ppReflector) */
+{
+    const uint8_t *src = AP(0);
+    uint32_t size = (uint32_t)A(1);
+    if (!src || !A(3)) RET(D3DC_E_INVALIDARG);
+    wr64(A(3), 0);
+    if (!dxbc_is_container(src, size)) RET(D3DC_E_FAIL);
+    d3d_refl_t *r = malloc(sizeof *r + size);
+    if (!r) RET(D3DC_E_OUTOFMEMORY);
+    r->vtbl = d3dc_refl_vtbl(); r->refs = 1; r->size = size;
+    memcpy(r->data, src, size);
+    wr64(A(3), (uint64_t)(uintptr_t)r);
+    w64_log("[d3dcompiler] D3DReflect %u bytes -> reflection object", size);
+    RET(D3DC_S_OK);
+}
 
 #define R(dll, fn, impl) { dll, fn, impl }
 static const w64_export_t sottr_compat_exports[] = {
@@ -267,7 +997,30 @@ static const w64_export_t sottr_compat_exports[] = {
     R("tobii_gameintegration_x64.dll", "GetApi", ret_null_),
     /* amd_ags_x64.dll: the one AGS entry engine compat does not register */
     R("amd_ags_x64.dll", "agsDriverExtensionsDX11_SetMaxAsyncCompileThreadCount", ret_one_),
-    R("D3DCOMPILER_43.dll", "D3DGetInputSignatureBlob", d3dcompiler_fail_),
+    R("D3DCOMPILER_43.dll", "D3DGetInputSignatureBlob", d3d_get_input_sig_),
+    R("D3DCOMPILER_43.dll", "D3DGetOutputSignatureBlob", d3d_get_output_sig_),
+    R("D3DCOMPILER_43.dll", "D3DGetInputAndOutputSignatureBlob", d3d_get_inout_sig_),
+    R("D3DCOMPILER_43.dll", "D3DCreateBlob", d3d_create_blob_),
+    R("D3DCOMPILER_43.dll", "D3DGetBlobPart", d3d_get_blob_part_),
+    R("D3DCOMPILER_43.dll", "D3DSetBlobPart", d3d_set_blob_part_),
+    R("D3DCOMPILER_43.dll", "D3DStripShader", d3d_strip_shader_),
+    R("D3DCOMPILER_43.dll", "D3DCompile", d3d_compile_),
+    R("D3DCOMPILER_43.dll", "D3DCompile2", d3d_compile_),
+    R("D3DCOMPILER_43.dll", "D3DDisassemble", d3d_disassemble_),
+    R("D3DCOMPILER_43.dll", "D3DPreprocess", d3d_preprocess_),
+    R("D3DCOMPILER_43.dll", "D3DReflect", d3d_reflect_),
+    R("d3dcompiler_47.dll", "D3DGetInputSignatureBlob", d3d_get_input_sig_),
+    R("d3dcompiler_47.dll", "D3DGetOutputSignatureBlob", d3d_get_output_sig_),
+    R("d3dcompiler_47.dll", "D3DGetInputAndOutputSignatureBlob", d3d_get_inout_sig_),
+    R("d3dcompiler_47.dll", "D3DCreateBlob", d3d_create_blob_),
+    R("d3dcompiler_47.dll", "D3DGetBlobPart", d3d_get_blob_part_),
+    R("d3dcompiler_47.dll", "D3DSetBlobPart", d3d_set_blob_part_),
+    R("d3dcompiler_47.dll", "D3DStripShader", d3d_strip_shader_),
+    R("d3dcompiler_47.dll", "D3DCompile", d3d_compile_),
+    R("d3dcompiler_47.dll", "D3DCompile2", d3d_compile_),
+    R("d3dcompiler_47.dll", "D3DDisassemble", d3d_disassemble_),
+    R("d3dcompiler_47.dll", "D3DPreprocess", d3d_preprocess_),
+    R("d3dcompiler_47.dll", "D3DReflect", d3d_reflect_),
     R("UxTheme.dll", "EnableThemeDialogTexture", ret_zero_),
     { NULL, NULL, NULL }
 };

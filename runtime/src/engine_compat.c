@@ -1023,7 +1023,7 @@ static void setupdi_EnumDeviceInfo_(CPU *c)
 }
 static void setupdi_GetDeviceInstanceIdW_(CPU *c)
 {
-    static const uint16_t kId[] = { 'P','C','I','\\','V','E','N','_','1','0','0','2','&','D','E','V','_','7','3','4','0',0 };
+    static const uint16_t kId[] = { 'P','C','I','\\','V','E','N','_','5','1','4','3','&','D','E','V','_','4','4','0','3',0 };
     uint32_t need = (uint32_t)(sizeof(kId) / 2);
     if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
     if (A(3)) wr32(A(3), need);
@@ -1060,37 +1060,77 @@ static void setupdi_GetDeviceInterfaceDetailW_(CPU *c)
     memcpy((uint8_t *)AP(2) + 4, kDevPath, sizeof(kDevPath));
     RET(1);
 }
+/* SPDRP_* property table for the fake display adapter. Verified against the
+ * game: it enumerates the PCI set, reads prop 7 (SPDRP_CLASS) and only keeps
+ * devices whose class is exactly "Display", then reads prop 1
+ * (SPDRP_HARDWAREID), prop 0 (SPDRP_DEVICEDESC) and prop 9 (SPDRP_DRIVER).
+ * Returning a generic description for every property made the class check
+ * fail, so the adapter was skipped -> "No display adapter installed".
+ * Vendor/device match the DXGI adapter desc (vendor 0x5143, device
+ * 0x44030000 -> DEV_4403). */
+static const char *setupdi_prop_string(uint32_t prop, uint32_t *reg_type)
+{
+    *reg_type = 1; /* REG_SZ */
+    switch (prop) {
+    case 0:  return "Adreno (TM) 825";                    /* SPDRP_DEVICEDESC */
+    case 1:  *reg_type = 7;                               /* SPDRP_HARDWAREID, REG_MULTI_SZ */
+             return "PCI\\VEN_5143&DEV_4403&SUBSYS_00005143&REV_00\0"
+                    "PCI\\VEN_5143&DEV_4403\0";
+    case 2:  *reg_type = 7;                               /* SPDRP_COMPATIBLEIDS */
+             return "PCI\\VEN_5143&DEV_4403&REV_00\0PCI\\VEN_5143&DEV_4403\0"
+                    "PCI\\VEN_5143&CC_030000\0PCI\\CC_030000\0PCI\\CC_0300\0";
+    case 4:  return "AndroidVulkan";                      /* SPDRP_SERVICE */
+    case 7:  return "Display";                            /* SPDRP_CLASS */
+    case 8:  return "{4d36e968-e325-11ce-bfc1-08002be10318}"; /* SPDRP_CLASSGUID */
+    case 9:  return "{4d36e968-e325-11ce-bfc1-08002be10318}\\0000"; /* SPDRP_DRIVER */
+    case 11: return "Qualcomm";                           /* SPDRP_MFG */
+    case 12: return "Adreno (TM) 825";                    /* SPDRP_FRIENDLYNAME */
+    case 13: return "PCI bus 1, device 0, function 0";    /* SPDRP_LOCATION_INFORMATION */
+    case 16: return "PCI\\VEN_5143&DEV_4403";             /* SPDRP_PHYSICAL_DEVICE_OBJECT_NAME-ish */
+    default: return NULL;
+    }
+}
 static void setupdi_GetDeviceRegistryPropertyW_(CPU *c)
 {
     /* (hDevInfo, pDevInfoData, prop, pRegDataType, pBuf, bufSize, pReqSize) */
     static unsigned n;
-    if (n++ < 60) w64_log("[setupdi] GetDeviceRegistryPropertyW set=%#llx prop=%u bufSize=%u from %#llx",
-                          (unsigned long long)A(0), AU(2), AU(5), (unsigned long long)rd64(c->rsp));
-    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
-    static const uint16_t kDesc[] = { 'A','n','d','r','o','i','d',' ','V','u','l','k','a','n',' ','G','P','U',0 };
-    uint32_t need = (uint32_t)sizeof(kDesc);
-    if (A(3)) wr32(A(3), 1); /* REG_SZ */
+    uint32_t reg_type = 1;
+    const char *val = setupdi_prop_string(AU(2), &reg_type);
+    if (n++ < 60) w64_log("[setupdi] GetDeviceRegistryPropertyW set=%#llx prop=%u bufSize=%u -> %s from %#llx",
+                          (unsigned long long)A(0), AU(2), AU(5), val ? val : "(none)",
+                          (unsigned long long)rd64(c->rsp));
+    if (A(0) != FAKE_DISPLAY_DEVINFO || !val) { w64_set_last_error(13); RET(0); }
+    /* MULTI_SZ strings above carry embedded NULs + a final empty string. */
+    size_t chars = strlen(val) + 1;
+    if (reg_type == 7) { const char *p = val; chars = 0; while (*p) { size_t l = strlen(p) + 1; chars += l; p += l; } chars += 1; }
+    uint32_t need = (uint32_t)(chars * 2);
+    if (A(3)) wr32(A(3), reg_type);
     if (w64_arg(c, 6)) wr32(w64_arg(c, 6), need);
-    if (!A(4) || AU(5) < need) RET(0);
-    memcpy(AP(4), kDesc, sizeof(kDesc));
+    if (!A(4) || AU(5) < need) { w64_set_last_error(122); RET(0); }
+    uint16_t *out = (uint16_t *)AP(4);
+    for (size_t i = 0; i < chars; i++) out[i] = (uint8_t)val[i];
     RET(1);
 }
 static void setupdi_GetDeviceRegistryPropertyA_(CPU *c)
 {
-    static const char kDesc[] = "Android Vulkan GPU";
     static unsigned n;
-    if (n++ < 60) w64_log("[setupdi] GetDeviceRegistryPropertyA set=%#llx prop=%u bufSize=%u from %#llx",
-                          (unsigned long long)A(0), AU(2), AU(5), (unsigned long long)rd64(c->rsp));
-    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
-    if (A(3)) wr32(A(3), 1);
-    if (w64_arg(c, 6)) wr32(w64_arg(c, 6), (uint32_t)sizeof(kDesc));
-    if (!A(4) || AU(5) < sizeof(kDesc)) RET(0);
-    memcpy(AP(4), kDesc, sizeof(kDesc));
+    uint32_t reg_type = 1;
+    const char *val = setupdi_prop_string(AU(2), &reg_type);
+    if (n++ < 60) w64_log("[setupdi] GetDeviceRegistryPropertyA set=%#llx prop=%u bufSize=%u -> %s from %#llx",
+                          (unsigned long long)A(0), AU(2), AU(5), val ? val : "(none)",
+                          (unsigned long long)rd64(c->rsp));
+    if (A(0) != FAKE_DISPLAY_DEVINFO || !val) { w64_set_last_error(13); RET(0); }
+    size_t chars = strlen(val) + 1;
+    if (reg_type == 7) { const char *p = val; chars = 0; while (*p) { size_t l = strlen(p) + 1; chars += l; p += l; } chars += 1; }
+    if (A(3)) wr32(A(3), reg_type);
+    if (w64_arg(c, 6)) wr32(w64_arg(c, 6), (uint32_t)chars);
+    if (!A(4) || AU(5) < chars) { w64_set_last_error(122); RET(0); }
+    memcpy(AP(4), val, chars);
     RET(1);
 }
 static void setupdi_GetDeviceInstanceIdA_(CPU *c)
 {
-    static const char kId[] = "PCI\\VEN_1002&DEV_7340";
+    static const char kId[] = "PCI\\VEN_5143&DEV_4403";
     w64_log("[setupdi] GetDeviceInstanceIdA set=%#llx", (unsigned long long)A(0));
     if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
     if (A(3)) wr32(A(3), (uint32_t)sizeof(kId));

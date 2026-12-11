@@ -21,7 +21,7 @@ import java.io.FileReader;
 import java.util.Locale;
 
 /**
- * GameHub-style performance bar: dark blue strip, DXVK badge, big FPS,
+ * GameHub-style slim performance bar: dark blue strip, NATIVE ARM64 badge, FPS,
  * segmented CPU / GPU / RAM bars with %, CPU temp + battery temp.
  * Default on. Tap toggles full/compact (badge+FPS), long-press hides.
  * FPS turns red at 0 when no frame presented for >1s (hang visible).
@@ -79,8 +79,8 @@ public class HudView extends View {
 
     @Override protected void onMeasure(int wSpec, int hSpec) {
         int w = MeasureSpec.getSize(wSpec);
-        if (compact) w = (int) dp(150);
-        setMeasuredDimension(w, (int) dp(42));
+        
+        setMeasuredDimension(compact ? (int) dp(210) : Math.min(w, (int) dp(760)), (int) dp(28));
     }
 
     private void update() {
@@ -135,31 +135,31 @@ public class HudView extends View {
         // DXVK badge
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.rgb(140, 220, 252));
-        float badgeW = dp(52), badgeH = dp(24);
+        float badgeW = dp(82), badgeH = dp(17);
         c.drawRect(x, mid - badgeH / 2, x + badgeW, mid + badgeH / 2, paint);
         paint.setColor(Color.rgb(8, 30, 48));
         paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        paint.setTextSize(dp(12));
+        paint.setTextSize(dp(9));
         paint.setTextAlign(Paint.Align.CENTER);
-        c.drawText("DXVK", x + badgeW / 2, mid + dp(4.5f), paint);
-        x += badgeW + dp(12);
+        c.drawText("NATIVE ARM64", x + badgeW / 2, mid + dp(3.5f), paint);
+        x += badgeW + dp(9);
 
         // Big FPS
         paint.setTextAlign(Paint.Align.LEFT);
         paint.setColor(hung ? Color.rgb(255, 82, 82) : Color.WHITE);
         paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        paint.setTextSize(dp(27));
+        paint.setTextSize(dp(14));
         String fpsStr = String.format(Locale.US, "%03.0f", Math.min(999, fps));
-        c.drawText(fpsStr, x, mid + dp(10), paint);
+        c.drawText(fpsStr, x, mid + dp(7), paint);
         float fpsW = paint.measureText(fpsStr);
-        paint.setTextSize(dp(11));
+        paint.setTextSize(dp(8));
         paint.setColor(Color.rgb(140, 220, 252));
-        c.drawText("FPS", x + fpsW + dp(4), mid - dp(3), paint);
+        c.drawText("FPS", x + fpsW + dp(3), mid - dp(2), paint);
         paint.setColor(Color.rgb(255, 213, 79));
-        paint.setTextSize(dp(10));
+        paint.setTextSize(dp(8));
         c.drawText(frameMs > 0 ? String.format(Locale.US, "⚡%.1fms", frameMs) : "⚡--ms",
-                x + fpsW + dp(4), mid + dp(11), paint);
-        x += fpsW + dp(48);
+                x + fpsW + dp(3), mid + dp(8), paint);
+        x += fpsW + dp(42);
         if (compact) return;
 
         x = separator(c, x, h);
@@ -174,19 +174,19 @@ public class HudView extends View {
     private float separator(Canvas c, float x, float h) {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.argb(110, 140, 220, 252));
-        c.drawRect(x, dp(7), x + 1, h - dp(7), paint);
-        return x + dp(14);
+        c.drawRect(x, dp(5), x + 1, h - dp(5), paint);
+        return x + dp(10);
     }
 
     /** Label + 8 slanted segment bars + % value. Returns next x. */
     private float metric(Canvas c, float x, float mid, String label, int pct) {
         paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        paint.setTextSize(dp(12));
+        paint.setTextSize(dp(10));
         paint.setColor(Color.rgb(140, 220, 252));
-        c.drawText(label, x, mid + dp(4.5f), paint);
+        c.drawText(label, x, mid + dp(3.5f), paint);
         x += paint.measureText(label) + dp(7);
         int lit = pct < 0 ? 0 : (int) Math.round(pct / 100.0 * 8);
-        float bw = dp(4), gap = dp(2.5f), bh = dp(15), slant = dp(3);
+        float bw = dp(3), gap = dp(2), bh = dp(11), slant = dp(2);
         for (int i = 0; i < 8; i++) {
             paint.setColor(i < lit ? Color.rgb(110, 210, 250) : Color.argb(70, 110, 160, 200));
             Path seg = new Path();
@@ -199,24 +199,24 @@ public class HudView extends View {
             c.drawPath(seg, paint);
         }
         x += 8 * (bw + gap) + dp(5);
-        paint.setTextSize(dp(19));
+        paint.setTextSize(dp(14));
         paint.setColor(Color.WHITE);
         String v = pct >= 0 ? String.valueOf(pct) : "--";
-        c.drawText(v, x, mid + dp(7), paint);
-        return x + paint.measureText(v) + dp(16);
+        c.drawText(v, x, mid + dp(5), paint);
+        return x + paint.measureText(v) + dp(11);
     }
 
     private float temp(Canvas c, float x, float mid, String label, float t, int color) {
         paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        paint.setTextSize(dp(12));
+        paint.setTextSize(dp(10));
         paint.setColor(Color.rgb(140, 220, 252));
-        c.drawText(label, x, mid + dp(4.5f), paint);
+        c.drawText(label, x, mid + dp(3.5f), paint);
         x += paint.measureText(label) + dp(6);
-        paint.setTextSize(dp(19));
+        paint.setTextSize(dp(14));
         paint.setColor(t >= 55 ? Color.rgb(255, 82, 82) : color);
         String v = t > 0 ? String.format(Locale.US, "%.0f°", t) : "--°";
-        c.drawText(v, x, mid + dp(7), paint);
-        return x + paint.measureText(v) + dp(16);
+        c.drawText(v, x, mid + dp(5), paint);
+        return x + paint.measureText(v) + dp(11);
     }
 
     /** Process CPU as % of total device capacity, from /proc/self/stat. */

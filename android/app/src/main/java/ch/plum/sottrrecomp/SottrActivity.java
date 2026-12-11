@@ -182,8 +182,10 @@ public class SottrActivity extends SDLActivity {
             if (hudOn) {
                 hudView = new HudView(this);
                 RelativeLayout.LayoutParams hlp = new RelativeLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 hlp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+                hlp.addRule(RelativeLayout.CENTER_HORIZONTAL);
+                hlp.topMargin = Math.round(4 * getResources().getDisplayMetrics().density);
                 mLayout.addView(hudView, hlp);
                 hudView.start();
             }

@@ -350,8 +350,49 @@ static void method(CPU *c)
         else if (k == 18) r = 0;
         else if (k == 23 || k == 24) r = 1;
     } else if (!strncmp(ifn, "SteamFriends", 12)) {
-        if (k == 0) r = (uintptr_t)"Player";
-        else if (k == 2) r = 1;
+        /* ISteamFriends015, offline: no friends/clans/groups, local persona
+         * only. Every const char* slot must return a valid string: SOTTR
+         * dereferences GetFriendPersonaName (slot 7, vtable+0x38) as a C
+         * string without a NULL check (guest 0x140fd92a0 call, strlen at
+         * 0x140fd92b3) after HasFriend (17) and RequestUserInformation
+         * (37) both return false, so returning 0 crashed right after the
+         * logo screen. Same unchecked-deref risk applies to the other
+         * name/tag/rich-presence string slots. */
+        switch (k) {
+        case 0:  /* GetPersonaName */
+        case 7:  /* GetFriendPersonaName */
+            r = (uintptr_t)"Player";
+            break;
+        case 9:  /* GetFriendPersonaNameHistory */
+        case 11: /* GetPlayerNickname */
+        case 14: /* GetFriendsGroupName */
+        case 20: /* GetClanName */
+        case 21: /* GetClanTag */
+        case 45: /* GetFriendRichPresence */
+        case 47: /* GetFriendRichPresenceKeyByIndex */
+            r = (uintptr_t)"";
+            break;
+        case 2:  /* GetPersonaState: k_EPersonaStateOnline */
+        case 6:  /* GetFriendPersonaState */
+            r = 1;
+            break;
+        case 8:  /* GetFriendGamePlayed(id, FriendGameInfo_t *): not in game */
+            if (A(2)) memset(AP(2), 0, 32);
+            r = 0;
+            break;
+        case 43: /* SetRichPresence: accept, nothing to publish offline */
+        case 64: /* SetListenForFriendsMessages */
+            r = 1;
+            break;
+        default:
+            /* Counts (3/12/18/24/40/46/50/56/72), HasFriend (17),
+             * avatar handles (34/35/36, 0 = no image), RequestUserInformation
+             * (37, false = use the name directly), SteamAPICall slots
+             * (1/23/38/54/67/68/69, 0 = invalid call), CSteamID slots
+             * (4/13/25/39/41/51/57), bools and voids: all zero offline. */
+            r = 0;
+            break;
+        }
     } else if (!strncmp(ifn, "SteamUtils", 10)) {
         if (k == 2) r = 1;
         else if (k == 3) r = (uint64_t)time(NULL);

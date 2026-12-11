@@ -348,6 +348,11 @@ static void ReadFile_(CPU *c)
         n = read(o->fd, AP(1), AU(2));
     }
     ov_complete(ov, n);
+    { static int io_logged;   /* capped: short/EOF reads around boot scan */
+      if (n < (ssize_t)AU(2) && io_logged < 50) { io_logged++;
+        w64_log("[io] ReadFile h=%#llx req %u -> %zd ov=%#llx from %#llx",
+                (unsigned long long)A(0), AU(2), n, (unsigned long long)ov,
+                (unsigned long long)rd64(c->rsp)); } }
     if (n < 0) { w64_set_last_error(errno_to_win(errno)); if (A(3)) wr32(A(3), 0); RET(0); }
     if (A(3)) wr32(A(3), (uint32_t)n);
     if (ov && n == 0 && AU(2)) { w64_set_last_error(38 /* ERROR_HANDLE_EOF */); RET(0); }

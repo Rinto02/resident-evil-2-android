@@ -1056,7 +1056,12 @@ static void CreateEventW_(CPU *c)
     wobj_t *o = wobj_alloc(H_EVENT);
     o->manual = AI(1) != 0;
     atomic_store_explicit(&o->signaled, AI(2) != 0 ? 1 : 0, memory_order_relaxed);
-    RET(w64_handle_new(H_EVENT, o));
+    uint64_t h = w64_handle_new(H_EVENT, o);
+    { static int ev_logged;
+      if (ev_logged < 50) { ev_logged++;
+        w64_log("[event] CreateEvent manual=%d init=%d -> h=%#llx from %#llx",
+                AI(1), AI(2), (unsigned long long)h, (unsigned long long)rd64(c->rsp)); } }
+    RET(h);
 }
 static void CreateEventExW_(CPU *c)     /* (sa, name, flags, access): 1 = manual reset, 2 = initially set */
 {
@@ -1068,6 +1073,10 @@ static void CreateEventExW_(CPU *c)     /* (sa, name, flags, access): 1 = manual
 static void SetEvent_(CPU *c)
 {
     wobj_t *o = wobj(A(0));
+    { static int ev_logged;
+      if (ev_logged < 100) { ev_logged++;
+        w64_log("[event] SetEvent h=%#llx ok=%d from %#llx",
+                (unsigned long long)A(0), o != NULL, (unsigned long long)rd64(c->rsp)); } }
     if (!o) RET(0);
     event_set_fast(o);
     RET(1);

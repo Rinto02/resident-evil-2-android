@@ -480,7 +480,13 @@ static void cnd_unregister_at_thread_exit_(CPU *c)
 }
 static void cnd_do_broadcast_at_thread_exit_(CPU *c)
 {
-    cnd_do_broadcast(A(0), A(1), A(2));
+    /* MSVC: void _Cnd_do_broadcast_at_thread_exit(void) - broadcasts the
+     * condition variables registered by THIS thread via
+     * _Cnd_register_at_thread_exit. It takes no arguments; treating the
+     * leftover registers as (cnd, mtx, flag) wrote through a garbage
+     * pointer on every std::thread exit. */
+    (void)c;
+    cnd_run_at_thread_exit();
     RETV();
 }
 
@@ -724,6 +730,35 @@ static void sb_sbumpc_(CPU *c)
         if (uf > 0x10000) RET((uint32_t)w64_call(c, uf, 1, s));
     }
     RET((uint32_t)-1);
+}
+
+/* basic_ios<char>::setstate/clear: ue5_compat registers setstate as a
+ * no-op (u_retv_) while the wide version is real. That hung SOTTR boot:
+ * the DLC/bigfile scan thread loops std::getline over bigfile.000.nfo
+ * while ios_base::good(); getline reports EOF via setstate(eofbit|
+ * failbit), which was dropped, so good() stayed true and getline spun
+ * forever at EOF (main thread Sleep-polling scan completion, IO thread
+ * idle). _Mystate is at ios+0x10, matching ios_good_/istream_get1_. */
+static void ios_setstate_(CPU *c)
+{
+    uint64_t ios = A(0);
+    if (ios) {
+        uint32_t st = rd32(ios + 0x10) | (uint32_t)AI(1);
+        wr32(ios + 0x10, st);
+        static int logged;
+        if (logged < 20) { logged++; w64_log("[ios] setstate(%d) -> state %u", AI(1), st); }
+    }
+    RETV();
+}
+static void ios_clear_(CPU *c)
+{
+    uint64_t ios = A(0);
+    if (ios) {
+        uint32_t st = (uint32_t)AI(1);
+        if (!rd64(ios + 0x48)) st |= 4u;   /* badbit if no streambuf */
+        wr32(ios + 0x10, st);
+    }
+    RETV();
 }
 
 /* basic_istream<char>::seekg(off, dir): forward to the streambuf's
@@ -1105,6 +1140,8 @@ static const w64_export_t sottr_msvcp_exports[] = {
     R("?pbump@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXH@Z", sb_pbump_),
     R("?sbumpc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ", sb_sbumpc_),
     R("?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@_JH@Z", istream_seekg_off_),
+    R("?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", ios_setstate_), /* shadows ue5_compat no-op */
+    R("?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", ios_clear_),       /* shadows ue5_compat no-op */
     R("?setw@std@@YA?AU?$_Smanip@_J@1@_J@Z", setw_),
     /* locale internals */
     R("??0_Locinfo@std@@QEAA@PEBD@Z", locinfo_ctor_),

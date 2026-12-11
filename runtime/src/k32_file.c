@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include <strings.h>
 #include <sys/mman.h>
+#include <sys/statvfs.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -863,8 +864,269 @@ static void RtlNtStatusToDosError_(CPU *c)
     case 0xC0000022u: RET(5);
     case 0xC0000008u: RET(6);
     case 0x80000005u: RET(234);
+    case 0xC0000003u: RET(87);              /* ERROR_INVALID_PARAMETER */
+    case 0xC0000004u: RET(122);             /* ERROR_INSUFFICIENT_BUFFER */
+    case 0xC0000010u: RET(1);               /* ERROR_INVALID_FUNCTION */
+    case 0xC0000035u: RET(183);             /* ERROR_ALREADY_EXISTS */
+    case 0xC0000275u: RET(4390);            /* ERROR_NOT_A_REPARSE_POINT */
     }
     RET(317);                               /* ERROR_MR_MID_NOT_FOUND */
+}
+
+/* libuv (statically linked in SOTTR) resolves these ntdll entry points in
+ * uv__winapi_init and aborts the process (uv_fatal_error -> *(char*)0) if
+ * any is missing: NtDeviceIoControlFile was the first NULL, error 127.
+ * Implement the file-information classes libuv actually uses (fstat/stat,
+ * utime, unlink-on-close, rename, statfs, readlink, cpu_info) for real. */
+static uint32_t nt_iosb(uint64_t iosb, uint32_t st, uint64_t info)
+{
+    if (iosb) { wr64(iosb, st); wr64(iosb + 8, info); }
+    return st;
+}
+static void nt_basic(uint8_t *b, const struct stat *st, const char *path)
+{
+    uint64_t t;
+    t = ft_from_ts(st->st_ctim); memcpy(b, &t, 8);
+    t = ft_from_ts(st->st_atim); memcpy(b + 8, &t, 8);
+    t = ft_from_ts(st->st_mtim); memcpy(b + 16, &t, 8); memcpy(b + 24, &t, 8);
+    uint32_t a = attrs_of(st, path); memcpy(b + 32, &a, 4); memset(b + 36, 0, 4);
+}
+static void nt_standard(uint8_t *b, const struct stat *st)
+{
+    uint64_t sz = S_ISDIR(st->st_mode) ? 0 : (uint64_t)st->st_size;
+    uint64_t al = (sz + 4095) & ~4095ull;
+    uint32_t links = (uint32_t)st->st_nlink;
+    memcpy(b, &al, 8); memcpy(b + 8, &sz, 8); memcpy(b + 16, &links, 4);
+    b[20] = 0; b[21] = S_ISDIR(st->st_mode); b[22] = b[23] = 0;
+}
+static void NtQueryInformationFile_(CPU *c)
+{
+    fobj_t *o = fobj(A(0));
+    uint64_t iosb = A(1), buf = A(2);
+    uint32_t len = AU(3), cls = AU(4);
+    struct stat st;
+    if (!o || o->std || fstat(o->fd, &st)) RET(nt_iosb(iosb, 0xC0000008u, 0));
+    uint8_t *b = (uint8_t *)(uintptr_t)buf;
+    uint32_t need = 0;
+    switch (cls) {
+    case 4: need = 40; if (len >= need) nt_basic(b, &st, o->path); break;
+    case 5: need = 24; if (len >= need) nt_standard(b, &st); break;
+    case 6: need = 8; if (len >= need) { uint64_t id = (uint64_t)st.st_ino; memcpy(b, &id, 8); } break;
+    case 7: case 8: case 16: case 17: need = 4; if (len >= need) memset(b, 0, 4); break;
+    case 9: {                                   /* FileNameInformation */
+        char win[1200];
+        size_t gl = strlen(w64_gamedir);
+        if (!strncmp(o->path, w64_gamedir, gl)) snprintf(win, sizeof win, "\\Game%s", o->path + gl);
+        else snprintf(win, sizeof win, "%s", o->path);
+        for (char *q = win; *q; q++) if (*q == '/') *q = '\\';
+        uint16_t wn[1200]; utf8_to_w16(win, wn, 1200);
+        uint32_t nl = (uint32_t)w16len(wn) * 2;
+        need = 4 + nl;
+        if (len >= 4) { memcpy(b, &nl, 4); uint32_t cp = len - 4 < nl ? len - 4 : nl; memcpy(b + 4, wn, cp); }
+        if (len < need) RET(nt_iosb(iosb, 0x80000005u, need));   /* BUFFER_OVERFLOW, name truncated */
+        break; }
+    case 14: need = 8; if (len >= need) { uint64_t pos = (uint64_t)lseek(o->fd, 0, SEEK_CUR); memcpy(b, &pos, 8); } break;
+    case 18: need = 100;                        /* FileAllInformation */
+        if (len >= need) {
+            memset(b, 0, need); nt_basic(b, &st, o->path); nt_standard(b + 40, &st);
+            uint64_t id = (uint64_t)st.st_ino; memcpy(b + 64, &id, 8);
+            uint64_t pos = (uint64_t)lseek(o->fd, 0, SEEK_CUR); memcpy(b + 80, &pos, 8);
+        } break;
+    case 34: need = 56;                         /* FileNetworkOpenInformation */
+        if (len >= need) {
+            memset(b, 0, need); nt_basic(b, &st, o->path);
+            uint64_t sz = S_ISDIR(st.st_mode) ? 0 : (uint64_t)st.st_size, al = (sz + 4095) & ~4095ull;
+            memcpy(b + 32, &al, 8); memcpy(b + 40, &sz, 8);
+            uint32_t a = attrs_of(&st, o->path); memcpy(b + 48, &a, 4);
+        } break;
+    case 35: need = 8; if (len >= need) { memset(b, 0, 8); uint32_t a = attrs_of(&st, o->path); memcpy(b, &a, 4); } break;
+    default:
+        w64_log("[ntdll] NtQueryInformationFile class %u not supported", cls);
+        RET(nt_iosb(iosb, 0xC0000003u, 0));     /* STATUS_INVALID_INFO_CLASS */
+    }
+    if (len < need) RET(nt_iosb(iosb, 0xC0000004u, need));      /* STATUS_INFO_LENGTH_MISMATCH */
+    RET(nt_iosb(iosb, 0, need));
+}
+static void NtSetInformationFile_(CPU *c)
+{
+    fobj_t *o = fobj(A(0));
+    uint64_t iosb = A(1), buf = A(2);
+    uint32_t len = AU(3), cls = AU(4);
+    if (!o || o->std) RET(nt_iosb(iosb, 0xC0000008u, 0));
+    uint8_t *b = (uint8_t *)(uintptr_t)buf;
+    switch (cls) {
+    case 4: {                                   /* FileBasicInformation: times */
+        if (len < 40) RET(nt_iosb(iosb, 0xC0000004u, 0));
+        struct stat st; if (fstat(o->fd, &st)) RET(nt_iosb(iosb, 0xC0000001u, 0));
+        struct timespec ts[2] = { st.st_atim, st.st_mtim };
+        int64_t at, mt; memcpy(&at, b + 8, 8); memcpy(&mt, b + 16, 8);
+        /* NT: 0 = leave unchanged, -1/-2 = suppress/restore updates */
+        if (at > 0) { int64_t s = (at - 116444736000000000ll) / 10000000ll;
+                      ts[0].tv_sec = (time_t)s; ts[0].tv_nsec = (long)((at - 116444736000000000ll - s * 10000000ll) * 100); }
+        if (mt > 0) { int64_t s = (mt - 116444736000000000ll) / 10000000ll;
+                      ts[1].tv_sec = (time_t)s; ts[1].tv_nsec = (long)((mt - 116444736000000000ll - s * 10000000ll) * 100); }
+        RET(nt_iosb(iosb, futimens(o->fd, ts) ? 0xC0000001u : 0, 0)); }
+    case 10: case 11: {                         /* FileRename/LinkInformation */
+        if (len < 20) RET(nt_iosb(iosb, 0xC0000004u, 0));
+        uint32_t nl; memcpy(&nl, b + 16, 4);
+        char *u = w16_to_utf8((const uint16_t *)(b + 20), (int)(nl / 2));
+        char dst[1024];
+        uint64_t root; memcpy(&root, b + 8, 8);
+        fobj_t *r = root ? fobj(root) : NULL;
+        if (r) snprintf(dst, sizeof dst, "%s/%s", r->path, u);
+        else w64_host_path(u, dst, sizeof dst);
+        for (char *q = dst; *q; q++) if (*q == '\\') *q = '/';
+        int rc = cls == 10 ? rename(o->path, dst) : link(o->path, dst);
+        if (rc == 0 && cls == 10) snprintf(o->path, sizeof o->path, "%s", dst);
+        free(u);
+        RET(nt_iosb(iosb, rc ? (errno == EEXIST ? 0xC0000035u : 0xC0000001u) : 0, 0)); }
+    case 13:                                    /* FileDispositionInformation */
+        if (len >= 1 && b[0]) { if (o->is_dir) rmdir(o->path); else unlink(o->path); }
+        RET(nt_iosb(iosb, 0, 0));
+    case 14: {                                  /* FilePositionInformation */
+        if (len < 8) RET(nt_iosb(iosb, 0xC0000004u, 0));
+        int64_t pos; memcpy(&pos, b, 8);
+        RET(nt_iosb(iosb, lseek(o->fd, (off_t)pos, SEEK_SET) < 0 ? 0xC0000001u : 0, 0)); }
+    case 19: case 20: {                         /* Allocation / EndOfFile */
+        if (len < 8) RET(nt_iosb(iosb, 0xC0000004u, 0));
+        int64_t sz; memcpy(&sz, b, 8);
+        RET(nt_iosb(iosb, ftruncate(o->fd, (off_t)sz) ? 0xC0000001u : 0, 0)); }
+    default:
+        w64_log("[ntdll] NtSetInformationFile class %u not supported", cls);
+        RET(nt_iosb(iosb, 0xC0000003u, 0));
+    }
+}
+static void NtQueryVolumeInformationFile_(CPU *c)
+{
+    fobj_t *o = fobj(A(0));
+    uint64_t iosb = A(1);
+    uint32_t len = AU(3), cls = AU(4);
+    uint8_t *b = AP(2);
+    if (!o) RET(nt_iosb(iosb, 0xC0000008u, 0));
+    struct statvfs v;
+    memset(&v, 0, sizeof v);
+    statvfs(o->std ? "/" : o->path, &v);
+    uint32_t need = 0;
+    switch (cls) {
+    case 1: {                                   /* FileFsVolumeInformation */
+        const char *label = "SOTTR";
+        uint16_t wl[64]; utf8_to_w16(label, wl, 64);
+        uint32_t ll = (uint32_t)w16len(wl) * 2;
+        need = 18 + ll;
+        if (len >= 18) { memset(b, 0, 18); uint32_t serial = 0x534F5454u, l = ll;
+                         memcpy(b + 8, &serial, 4); memcpy(b + 12, &l, 4);
+                         uint32_t cp = len - 18 < ll ? len - 18 : ll; memcpy(b + 18, wl, cp); }
+        if (len < need) RET(nt_iosb(iosb, 0x80000005u, need));
+        break; }
+    case 3: case 7: {                           /* FileFsSize / FullSize */
+        need = cls == 3 ? 24 : 32;
+        if (len >= need) {
+            uint64_t unit = v.f_frsize ? v.f_frsize : 4096;
+            uint64_t total = (uint64_t)v.f_blocks, avail = (uint64_t)v.f_bavail, freeu = (uint64_t)v.f_bfree;
+            uint32_t spu = 1, bps = (uint32_t)unit;
+            memset(b, 0, need); memcpy(b, &total, 8);
+            if (cls == 3) { memcpy(b + 8, &avail, 8); memcpy(b + 16, &spu, 4); memcpy(b + 20, &bps, 4); }
+            else { memcpy(b + 8, &avail, 8); memcpy(b + 16, &freeu, 8); memcpy(b + 24, &spu, 4); memcpy(b + 28, &bps, 4); }
+        } break; }
+    case 4: need = 8; if (len >= need) { uint32_t t = 7 /* FILE_DEVICE_DISK */, ch = 0;
+                                         memcpy(b, &t, 4); memcpy(b + 4, &ch, 4); } break;
+    case 5: {                                   /* FileFsAttributeInformation */
+        uint16_t wn[64]; utf8_to_w16("NTFS", wn, 64);
+        uint32_t nl = (uint32_t)w16len(wn) * 2;
+        need = 12 + nl;
+        if (len >= 12) { uint32_t at = 0x000700FFu /* case-preserved, unicode, ACLs, compression... */, mc = 255;
+                         memcpy(b, &at, 4); memcpy(b + 4, &mc, 4); memcpy(b + 8, &nl, 4);
+                         uint32_t cp = len - 12 < nl ? len - 12 : nl; memcpy(b + 12, wn, cp); }
+        if (len < need) RET(nt_iosb(iosb, 0x80000005u, need));
+        break; }
+    default:
+        w64_log("[ntdll] NtQueryVolumeInformationFile class %u not supported", cls);
+        RET(nt_iosb(iosb, 0xC0000003u, 0));
+    }
+    if (len < need) RET(nt_iosb(iosb, 0xC0000004u, need));
+    RET(nt_iosb(iosb, 0, need));
+}
+static void NtDeviceIoControlFile_(CPU *c)
+{
+    uint64_t iosb = A(4);
+    uint32_t code = AU(5);
+    /* FSCTL_GET_REPARSE_POINT: our files are never reparse points, which is
+     * the honest answer libuv's readlink expects for a regular file. */
+    if (code == 0x000900A8u) RET(nt_iosb(iosb, 0xC0000275u, 0));  /* STATUS_NOT_A_REPARSE_POINT */
+    w64_log("[ntdll] NtDeviceIoControlFile code %#x not supported", code);
+    RET(nt_iosb(iosb, 0xC0000010u, 0));         /* STATUS_INVALID_DEVICE_REQUEST */
+}
+static void NtQuerySystemInformation_(CPU *c)
+{
+    uint32_t cls = AU(0), len = AU(2);
+    uint8_t *b = AP(1);
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu < 1) ncpu = 1;
+    if (cls == 0) {                             /* SystemBasicInformation */
+        if (len < 64) { if (A(3)) wr32(A(3), 64); RET(0xC0000004u); }
+        memset(b, 0, 64);
+        uint32_t page = 4096, gran = 65536, n = (uint32_t)ncpu;
+        memcpy(b + 8, &page, 4); memcpy(b + 12, &gran, 4);
+        uint64_t lo = 0x10000, hi = 0x7FFFFFFEFFFFull, mask = ncpu >= 64 ? ~0ull : ((1ull << ncpu) - 1);
+        memcpy(b + 16, &lo, 8); memcpy(b + 24, &hi, 8); memcpy(b + 32, &mask, 8);
+        b[40] = (uint8_t)n;
+        if (A(3)) wr32(A(3), 64);
+        RET(0);
+    }
+    if (cls == 8) {                             /* SystemProcessorPerformanceInformation (libuv cpu_info) */
+        uint32_t need = (uint32_t)ncpu * 48;
+        if (len < need) { if (A(3)) wr32(A(3), need); RET(0xC0000004u); }
+        memset(b, 0, need);
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t up = ((uint64_t)ts.tv_sec * 10000000ull + (uint64_t)ts.tv_nsec / 100) / (uint64_t)ncpu;
+        for (long i = 0; i < ncpu; i++) {
+            uint64_t idle = up / 2, user = up / 4, kern = up - idle - user;
+            memcpy(b + i * 48, &idle, 8); memcpy(b + i * 48 + 8, &user, 8); memcpy(b + i * 48 + 16, &kern, 8);
+        }
+        if (A(3)) wr32(A(3), need);
+        RET(0);
+    }
+    if (cls == 3) {                             /* SystemTimeOfDayInformation */
+        if (len < 48) { if (A(3)) wr32(A(3), 48); RET(0xC0000004u); }
+        memset(b, 0, 48);
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+        uint64_t now = ft_from_ts(ts);
+        memcpy(b, &now, 8); memcpy(b + 8, &now, 8);
+        if (A(3)) wr32(A(3), 48);
+        RET(0);
+    }
+    w64_log("[ntdll] NtQuerySystemInformation class %u not supported", cls);
+    if (A(3)) wr32(A(3), 0);
+    RET(0xC0000003u);
+}
+/* libuv optional kernel32/powrprof symbols: present-but-honest beats absent
+ * (absent disables IOCP completion-mode optimisation / suspend handling). */
+static void SetFileCompletionNotificationModes_(CPU *c) { (void)c; RET(1); }
+static void CancelSynchronousIo_(CPU *c) { (void)c; RET(1); }
+static void PowerRegisterSuspendResumeNotification_(CPU *c)
+{
+    if (A(2)) wr64(A(2), 0x504F5752ull);        /* fake HPOWERNOTIFY, never fires */
+    RET(0);                                     /* ERROR_SUCCESS */
+}
+static void GetFinalPathNameByHandleW_(CPU *c)
+{
+    fobj_t *o = fobj(A(0));
+    uint32_t cap = AU(2), flags = AU(3);
+    if (!o || o->std) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
+    char win[1200];
+    size_t gl = strlen(w64_gamedir), ul = strlen(w64_userdir);
+    if (!strncmp(o->path, w64_gamedir, gl)) snprintf(win, sizeof win, "C:\\Game%s", o->path + gl);
+    else if (!strncmp(o->path, w64_userdir, ul) && o->path[ul] == '/' && o->path[ul + 2] == '/')
+        snprintf(win, sizeof win, "%c:%s", o->path[ul + 1], o->path + ul + 2);
+    else snprintf(win, sizeof win, "C:\\Game\\%s", o->path);
+    for (char *q = win; *q; q++) if (*q == '/') *q = '\\';
+    char full[1300];
+    if (flags & 4) snprintf(full, sizeof full, "%s", win + 2);          /* VOLUME_NAME_NONE */
+    else snprintf(full, sizeof full, "\\\\?\\%s", win);
+    int need = utf8_to_w16(full, NULL, 0);      /* includes NUL */
+    if (!cap || cap < (uint32_t)need) RET(need);
+    utf8_to_w16(full, (uint16_t *)AP(1), (int)cap);
+    RET(need - 1);
 }
 
 /* ------------------------------------------------------------------ CloseHandle */
@@ -1250,7 +1512,16 @@ static const w64_export_t k32_file_exports[] = {
     { "KERNEL32.dll", "DeviceIoControl", DeviceIoControl_ },
     { "KERNEL32.dll", "GetOverlappedResult", GetOverlappedResult_ },
     { "KERNEL32.dll", "CancelIo", CancelIo_ },
+    { "KERNEL32.dll", "SetFileCompletionNotificationModes", SetFileCompletionNotificationModes_ },
+    { "KERNEL32.dll", "CancelSynchronousIo", CancelSynchronousIo_ },
+    { "KERNEL32.dll", "GetFinalPathNameByHandleW", GetFinalPathNameByHandleW_ },
+    { "powrprof.dll", "PowerRegisterSuspendResumeNotification", PowerRegisterSuspendResumeNotification_ },
     { "ntdll.dll", "NtQueryDirectoryFile", NtQueryDirectoryFile_ },
+    { "ntdll.dll", "NtDeviceIoControlFile", NtDeviceIoControlFile_ },
+    { "ntdll.dll", "NtQueryInformationFile", NtQueryInformationFile_ },
+    { "ntdll.dll", "NtSetInformationFile", NtSetInformationFile_ },
+    { "ntdll.dll", "NtQueryVolumeInformationFile", NtQueryVolumeInformationFile_ },
+    { "ntdll.dll", "NtQuerySystemInformation", NtQuerySystemInformation_ },
     { "ntdll.dll", "NtCreateFile", NtCreateFile_ }, { "ntdll.dll", "NtClose", NtClose_ }, { "ntdll.dll", "RtlNtStatusToDosError", RtlNtStatusToDosError_ },
     { 0 }
 };

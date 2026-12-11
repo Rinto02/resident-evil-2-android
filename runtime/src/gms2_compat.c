@@ -73,7 +73,7 @@ static void MoveFileA_(CPU *c)
     RET(0);
 }
 static void HeapWalk_(CPU *c) { w64_set_last_error(259); RET(0); } /* ERROR_NO_MORE_ITEMS */
-static void GetFinalPathNameByHandleW_(CPU *c) { w64_set_last_error(1); RET(0); }
+/* GetFinalPathNameByHandleW: real implementation in k32_file.c */
 /* ---- threadpool wait + TrySubmitThreadpoolCallback ----
  * Real semantics: SetThreadpoolWait arms a watcher that waits on the
  * handle (consuming an auto-reset event/semaphore signal exactly like
@@ -552,7 +552,6 @@ static const w64_export_t gms2_exports[] = {
     { "KERNEL32.dll", "MoveFileA", MoveFileA_ },
     { "KERNEL32.dll", "GetConsoleWindow", ret0_ },
     { "KERNEL32.dll", "HeapWalk", HeapWalk_ },
-    { "KERNEL32.dll", "GetFinalPathNameByHandleW", GetFinalPathNameByHandleW_ },
     { "KERNEL32.dll", "CreateThreadpoolWait", CreateThreadpoolWait_ },
     { "KERNEL32.dll", "SetThreadpoolWait", SetThreadpoolWait_ },
     { "KERNEL32.dll", "SetThreadpoolWaitEx", SetThreadpoolWaitEx_ },

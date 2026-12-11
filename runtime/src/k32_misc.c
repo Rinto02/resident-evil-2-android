@@ -29,7 +29,7 @@ static const char *g_hostmods[] = {
     "xaudio2_9redist.dll", "xaudio2_9.dll", "x3daudio1_7.dll", "xapofx1_5.dll",
     "libvorbis_64.dll", "libvorbisfile_64.dll", "libogg_64.dll",
     "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "tbbmalloc.dll",
-    "uxtheme.dll", "psapi.dll", "opengl32.dll", "dsound.dll",
+    "uxtheme.dll", "psapi.dll", "opengl32.dll", "dsound.dll", "powrprof.dll",
     /* SOTTR optional/third-party DLLs: LoadLibrary must succeed so the game
      * reaches the registered stubs (sottr_compat.c / engine_compat.c / xinput.c)
      * or a clean GetProcAddress NULL for truly absent ones (nvapi64, GFSDK_*).

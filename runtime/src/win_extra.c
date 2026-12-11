@@ -18,6 +18,7 @@
 #include <sys/random.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -57,6 +58,30 @@ static int errno_to_wsa(int e)
     case ETIMEDOUT: return 10060;
     case ECONNREFUSED: return 10061;
     case EINVAL: return 10022;
+    case EINTR: return 10004;           /* WSAEINTR */
+    case EACCES: return 10013;          /* WSAEACCES (e.g. no INTERNET permission) */
+    case EPERM: return 10013;
+    case EFAULT: return 10014;
+    case EMFILE: return 10024;          /* WSAEMFILE */
+    case ENFILE: return 10024;
+    case EDESTADDRREQ: return 10039;
+    case EPROTOTYPE: return 10041;
+    case ENOPROTOOPT: return 10042;
+    case ESOCKTNOSUPPORT: return 10044;
+    case EPFNOSUPPORT: return 10046;
+    case ENETDOWN: return 10050;
+    case ENETRESET: return 10052;
+    case ECONNABORTED: return 10053;
+    case EPIPE: return 10053;
+    case ENOBUFS: return 10055;         /* WSAENOBUFS */
+    case ENOMEM: return 10055;
+    case ESHUTDOWN: return 10058;
+    case ETOOMANYREFS: return 10059;
+    case ELOOP: return 10062;
+    case ENAMETOOLONG: return 10063;
+    case EHOSTDOWN: return 10064;
+    case EHOSTUNREACH: return 10065;
+    case ENOTEMPTY: return 10066;
     default: return WSAENETDOWN;
     }
 }
@@ -118,7 +143,6 @@ static int is_loopback_addr(const struct sockaddr_storage *ss)
     }
     return 0;
 }
-static void wsa_fail(CPU *c) { t_wsa_err = WSAENETDOWN; RET(SOCKET_ERROR); }
 static void WSAStartup_(CPU *c)
 {
     uint8_t *d = AP(1);
@@ -134,7 +158,12 @@ static void socket_(CPU *c)
 {
     int af = win_af_to_posix(AI(0)), ty = AI(1), proto = AI(2);
     int fd = socket(af, ty | SOCK_CLOEXEC, proto);
-    if (fd < 0) { t_wsa_err = errno_to_wsa(errno); RET(~0ull); }
+    if (fd < 0) {
+        int e = errno;
+        t_wsa_err = errno_to_wsa(e);
+        w64_log("[wsa] socket(af=%d type=%d proto=%d) failed errno=%d -> WSA %d", AI(0), ty, proto, e, t_wsa_err);
+        RET(~0ull);
+    }
     t_wsa_err = 0;
     RET((uint64_t)(unsigned)fd);
 }
@@ -341,6 +370,369 @@ static void WSAPoll_(CPU *c)
         wr16(arr + i * 16 + 10, (uint16_t)wr);
     }
     RET((uint64_t)r);
+}
+
+/* ---- overlapped-style Winsock (libuv): synchronous completion is legal Winsock
+ * behaviour (return 0/TRUE, signal the overlapped event, post to the IOCP the
+ * socket was associated with), and avoids WSA_IO_PENDING completions nobody
+ * would ever deliver. ---- */
+static void wsa_complete_ov(CPU *c, uint64_t sock, uint32_t bytes, uint64_t ov)
+{
+    (void)c;
+    if (!ov) return;
+    wr64(ov, 0);                          /* Internal = STATUS_SUCCESS */
+    wr64(ov + 8, bytes);                  /* InternalHigh = bytes transferred */
+    uint64_t ev = rd64(ov + 24);          /* hEvent; low bit suppresses signaling */
+    if (ev && !(ev & 1)) w64_signal_event(ev);
+    w64_iocp_post_for_handle(sock, bytes, ov);
+}
+static int wsa_bufs_iov(uint64_t bufs, uint32_t count, struct iovec *iov, int cap)
+{
+    if (!bufs || !count || count > (uint32_t)cap) return -1;
+    for (uint32_t i = 0; i < count; i++) {
+        iov[i].iov_len = rd32(bufs + 16ull * i);
+        iov[i].iov_base = (void *)(uintptr_t)rd64(bufs + 16ull * i + 8);
+    }
+    return (int)count;
+}
+static void WSARecv_(CPU *c)
+{   /* (s, bufs, count, &bytes, &flags, overlapped, routine) */
+    struct iovec iov[64];
+    int n = wsa_bufs_iov(A(1), AU(2), iov, 64);
+    if (n < 0) { t_wsa_err = 10022; RET(SOCKET_ERROR); }
+    uint32_t flags = A(4) ? rd32(A(4)) : 0;
+    int pflags = 0;
+    if (flags & 0x0001) pflags |= MSG_OOB;
+    if (flags & 0x0002) pflags |= MSG_PEEK;
+    struct msghdr mh; memset(&mh, 0, sizeof mh);
+    mh.msg_iov = iov; mh.msg_iovlen = n;
+    ssize_t r = recvmsg((int)A(0), &mh, pflags);
+    if (r < 0) { t_wsa_err = errno_to_wsa(errno); RET(SOCKET_ERROR); }
+    if (A(3)) wr32(A(3), (uint32_t)r);
+    if (A(4)) wr32(A(4), flags & 0x0003);
+    wsa_complete_ov(c, A(0), (uint32_t)r, A(5));
+    RET(0);
+}
+static void WSASend_(CPU *c)
+{   /* (s, bufs, count, &bytes, flags, overlapped, routine) */
+    struct iovec iov[64];
+    int n = wsa_bufs_iov(A(1), AU(2), iov, 64);
+    if (n < 0) { t_wsa_err = 10022; RET(SOCKET_ERROR); }
+    struct msghdr mh; memset(&mh, 0, sizeof mh);
+    mh.msg_iov = iov; mh.msg_iovlen = n;
+    ssize_t r = sendmsg((int)A(0), &mh, MSG_NOSIGNAL);
+    if (r < 0) { t_wsa_err = errno_to_wsa(errno); RET(SOCKET_ERROR); }
+    if (A(3)) wr32(A(3), (uint32_t)r);
+    wsa_complete_ov(c, A(0), (uint32_t)r, A(5));
+    RET(0);
+}
+static void WSASendTo_(CPU *c)
+{   /* (s, bufs, count, &bytes, flags, to, tolen, overlapped, routine) */
+    struct iovec iov[64];
+    int n = wsa_bufs_iov(A(1), AU(2), iov, 64);
+    if (n < 0) { t_wsa_err = 10022; RET(SOCKET_ERROR); }
+    struct sockaddr_storage ss; socklen_t sl = 0;
+    struct msghdr mh; memset(&mh, 0, sizeof mh);
+    mh.msg_iov = iov; mh.msg_iovlen = n;
+    if (A(5) && AI(6) > 0) {
+        if (sockaddr_win_to_posix(AP(5), AI(6), &ss, &sl) < 0 || !is_loopback_addr(&ss)) { t_wsa_err = 10061; RET(SOCKET_ERROR); }
+        mh.msg_name = &ss; mh.msg_namelen = sl;
+    }
+    ssize_t r = sendmsg((int)A(0), &mh, MSG_NOSIGNAL);
+    if (r < 0) { t_wsa_err = errno_to_wsa(errno); RET(SOCKET_ERROR); }
+    if (A(3)) wr32(A(3), (uint32_t)r);
+    wsa_complete_ov(c, A(0), (uint32_t)r, A(7));
+    RET(0);
+}
+static void WSASendDisconnect_(CPU *c)
+{
+    shutdown((int)A(0), SHUT_WR);
+    RET(0);
+}
+/* WSAEventSelect association table: fd -> event + FD_* mask. Events are real
+ * H_EVENT handles (k32_sync.c); readiness is sampled with poll() in
+ * WSAEnumNetworkEvents, which is how libuv drives connect/accept. */
+static struct { int fd; uint64_t ev; int32_t mask; } g_wsa_ev[64];
+static pthread_mutex_t g_wsa_ev_mu = PTHREAD_MUTEX_INITIALIZER;
+static void WSAEventSelect_(CPU *c)
+{   /* (s, event, FD_* mask); nonzero mask also makes the socket nonblocking */
+    int fd = (int)A(0);
+    pthread_mutex_lock(&g_wsa_ev_mu);
+    int slot = -1;
+    for (int i = 0; i < 64; i++) {
+        if (g_wsa_ev[i].fd == fd && g_wsa_ev[i].mask) { slot = i; break; }
+        if (slot < 0 && !g_wsa_ev[i].mask) slot = i;
+    }
+    if (slot >= 0) { g_wsa_ev[slot].fd = fd; g_wsa_ev[slot].ev = A(1); g_wsa_ev[slot].mask = AI(2); }
+    pthread_mutex_unlock(&g_wsa_ev_mu);
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, AI(2) ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+    RET(0);
+}
+static void WSAEnumNetworkEvents_(CPU *c)
+{   /* (s, event, WSANETWORKEVENTS*) */
+    int fd = (int)A(0);
+    int32_t mask = 0x3F;
+    pthread_mutex_lock(&g_wsa_ev_mu);
+    for (int i = 0; i < 64; i++)
+        if (g_wsa_ev[i].fd == fd && g_wsa_ev[i].mask) { mask = g_wsa_ev[i].mask; break; }
+    pthread_mutex_unlock(&g_wsa_ev_mu);
+    struct pollfd pf = { fd, POLLIN | POLLOUT | POLLPRI, 0 };
+    poll(&pf, 1, 0);
+    int listening = 0; socklen_t ll = sizeof listening;
+    getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &ll);
+    int32_t ev = 0;
+    if (pf.revents & POLLIN) ev |= listening ? 0x08 /* FD_ACCEPT */ : 0x01 /* FD_READ */;
+    if (pf.revents & POLLOUT) ev |= 0x02 | 0x10;    /* FD_WRITE | FD_CONNECT */
+    if (pf.revents & POLLPRI) ev |= 0x04;           /* FD_OOB */
+    if (pf.revents & (POLLHUP | POLLERR | POLLNVAL)) ev |= 0x20;  /* FD_CLOSE */
+    ev &= mask;
+    if (A(2)) {
+        wr32(A(2), (uint32_t)ev);
+        for (int i = 0; i < 10; i++) wr32(A(2) + 4 + 4ull * i, 0);  /* iErrorCode[] */
+    }
+    if (A(1)) {  /* WSAEnumNetworkEvents resets the event */
+        uint64_t fn = w64_hostfn_named("KERNEL32.dll", "ResetEvent");
+        if (fn) w64_call(c, fn, 1, A(1));
+    }
+    RET(0);
+}
+/* ---- mswsock extension functions (synchronous) ---- */
+static int wsa_send_all(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = buf;
+    while (len) {
+        ssize_t r = send(fd, p, len, MSG_NOSIGNAL);
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        p += r; len -= (size_t)r;
+    }
+    return 0;
+}
+static void AcceptEx_(CPU *c)
+{   /* (listen, accept, outbuf, recvLen, localLen, remoteLen, &bytes, overlapped) -> BOOL */
+    struct sockaddr_storage remote; socklen_t rl = sizeof remote;
+    int fd = accept((int)A(0), (struct sockaddr *)&remote, &rl);
+    if (fd < 0) { t_wsa_err = errno_to_wsa(errno); RET(0); }
+    int afd = (int)A(1);
+    if (afd >= 0 && afd != fd) { dup2(fd, afd); close(fd); fd = afd; }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    uint32_t recv_len = AU(3), local_len = AU(4), remote_len = AU(5);
+    uint32_t got = 0;
+    if (A(2) && recv_len) {
+        ssize_t r = recv(fd, AP(2), recv_len, 0);
+        if (r > 0) got = (uint32_t)r;
+    }
+    if (A(2) && local_len) {
+        struct sockaddr_storage local; socklen_t ll2 = sizeof local;
+        memset(AP(2) + recv_len, 0, local_len);
+        if (getsockname(fd, (struct sockaddr *)&local, &ll2) == 0) {
+            uint64_t lp = A(2) + recv_len;
+            uint16_t wf = (uint16_t)posix_af_to_win(local.ss_family);
+            socklen_t n = ll2 > local_len ? local_len : ll2;
+            memcpy((void *)(uintptr_t)lp, &local, n);
+            memcpy((void *)(uintptr_t)lp, &wf, 2);
+        }
+    }
+    if (A(2) && remote_len) {
+        uint64_t rp = A(2) + recv_len + local_len;
+        memset((void *)(uintptr_t)rp, 0, remote_len);
+        uint16_t wf = (uint16_t)posix_af_to_win(remote.ss_family);
+        socklen_t n = rl > remote_len ? remote_len : rl;
+        memcpy((void *)(uintptr_t)rp, &remote, n);
+        memcpy((void *)(uintptr_t)rp, &wf, 2);
+    }
+    if (A(6)) wr32(A(6), got);
+    wsa_complete_ov(c, A(0), got, A(7));
+    RET(1);
+}
+static void GetAcceptExSockaddrs_(CPU *c)
+{   /* (buf, recvLen, localLen, remoteLen, &local, &localLenOut, &remote, &remoteLenOut) */
+    uint32_t recv_len = AU(1), local_len = AU(2), remote_len = AU(3);
+    if (A(4)) wr64(A(4), A(0) + recv_len);
+    if (A(5)) wr32(A(5), local_len >= 16 ? 16 : local_len);
+    if (A(6)) wr64(A(6), A(0) + recv_len + local_len);
+    if (A(7)) wr32(A(7), remote_len >= 16 ? 16 : remote_len);
+    RETV();
+}
+static void ConnectEx_(CPU *c)
+{   /* (s, addr, len, sendbuf, sendlen, &sent, overlapped) -> BOOL; socket must be bound */
+    struct sockaddr_storage ss; socklen_t sl = 0;
+    if (sockaddr_win_to_posix(AP(1), AI(2), &ss, &sl) < 0) { t_wsa_err = 10022; RET(0); }
+    if (!is_loopback_addr(&ss)) { t_wsa_err = 10061; RET(0); }
+    int fd = (int)A(0);
+    struct sockaddr_storage bound; socklen_t bl = sizeof bound;
+    if (getsockname(fd, (struct sockaddr *)&bound, &bl) == 0 && bound.ss_family == AF_UNSPEC) {
+        struct sockaddr_storage any; memset(&any, 0, sizeof any);
+        any.ss_family = ss.ss_family;
+        bind(fd, (struct sockaddr *)&any, ss.ss_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in));
+    }
+    if (connect(fd, (struct sockaddr *)&ss, sl) < 0) {
+        if (errno == EINPROGRESS) {
+            struct pollfd pf = { fd, POLLOUT, 0 };
+            if (poll(&pf, 1, 5000) <= 0) { t_wsa_err = 10060; RET(0); }
+            int err = 0; socklen_t el = sizeof err;
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el);
+            if (err) { t_wsa_err = errno_to_wsa(err); RET(0); }
+        } else { t_wsa_err = errno_to_wsa(errno); RET(0); }
+    }
+    uint32_t sent = 0;
+    if (A(3) && AU(4)) {
+        if (wsa_send_all(fd, AP(3), AU(4)) < 0) { t_wsa_err = errno_to_wsa(errno); RET(0); }
+        sent = AU(4);
+    }
+    if (A(5)) wr32(A(5), sent);
+    wsa_complete_ov(c, A(0), sent, A(6));
+    RET(1);
+}
+static void DisconnectEx_(CPU *c)
+{   /* (s, overlapped, flags, reserved) -> BOOL */
+    shutdown((int)A(0), SHUT_RDWR);
+    wsa_complete_ov(c, A(0), 0, A(1));
+    RET(1);
+}
+static int wsa_send_file_range(CPU *c, int fd, uint64_t file, uint32_t total)
+{   /* stream `total` bytes (0 = to EOF) from a guest file handle via ReadFile */
+    uint64_t fn = w64_hostfn_named("KERNEL32.dll", "ReadFile");
+    if (!fn) return -1;
+    uint8_t *buf = malloc(65536);
+    if (!buf) return -1;
+    uint32_t done = 0;
+    int rc = 0;
+    for (;;) {
+        uint32_t want = 65536;
+        if (total && total - done < want) want = total - done;
+        if (!want) break;
+        uint32_t got = 0;
+        uint64_t ok = w64_call(c, fn, 5, file, (uint64_t)(uintptr_t)buf, want,
+                               (uint64_t)(uintptr_t)&got, 0);
+        if (!ok || !got) break;
+        if (wsa_send_all(fd, buf, got) < 0) { rc = -1; break; }
+        done += got;
+        if (got < want) break;
+    }
+    free(buf);
+    return rc;
+}
+static void TransmitFile_(CPU *c)
+{   /* (s, file, bytesToWrite, bytesPerSend, overlapped, buffers, flags) -> BOOL */
+    int fd = (int)A(0);
+    uint64_t bufs = A(5);
+    if (bufs && rd64(bufs) && rd32(bufs + 8))          /* Head */
+        if (wsa_send_all(fd, (void *)(uintptr_t)rd64(bufs), rd32(bufs + 8)) < 0) { t_wsa_err = errno_to_wsa(errno); RET(0); }
+    if (A(1) && A(1) != ~0ull)
+        if (wsa_send_file_range(c, fd, A(1), AU(2)) < 0) { t_wsa_err = errno_to_wsa(errno); RET(0); }
+    if (bufs && rd64(bufs + 16) && rd32(bufs + 24))    /* Tail */
+        if (wsa_send_all(fd, (void *)(uintptr_t)rd64(bufs + 16), rd32(bufs + 24)) < 0) { t_wsa_err = errno_to_wsa(errno); RET(0); }
+    wsa_complete_ov(c, A(0), 0, A(4));
+    RET(1);
+}
+static void TransmitPackets_(CPU *c)
+{   /* (s, elements, count, sendSize, overlapped, flags) -> BOOL */
+    int fd = (int)A(0);
+    for (uint32_t i = 0; i < AU(2); i++) {
+        uint64_t el = A(1) + 32ull * i;
+        uint32_t flags = rd32(el), len = rd32(el + 4);
+        if (flags & 1) {                                /* TP_ELEMENT_MEMORY */
+            if (wsa_send_all(fd, (void *)(uintptr_t)rd64(el + 8), len) < 0) { t_wsa_err = errno_to_wsa(errno); RET(0); }
+        } else if (flags & 2) {                         /* TP_ELEMENT_FILE */
+            if (wsa_send_file_range(c, fd, rd64(el + 16), len) < 0) { t_wsa_err = errno_to_wsa(errno); RET(0); }
+        }
+    }
+    wsa_complete_ov(c, A(0), 0, A(4));
+    RET(1);
+}
+static void WSARecvMsg_(CPU *c)
+{   /* (s, WSAMSG*, &bytes, overlapped, routine) */
+    uint64_t msg = A(1);
+    if (!msg) { t_wsa_err = 10022; RET(SOCKET_ERROR); }
+    struct iovec iov[64];
+    int n = wsa_bufs_iov(rd64(msg + 16), rd32(msg + 24), iov, 64);
+    if (n < 0) { t_wsa_err = 10022; RET(SOCKET_ERROR); }
+    struct sockaddr_storage ss;
+    struct msghdr mh; memset(&mh, 0, sizeof mh);
+    mh.msg_iov = iov; mh.msg_iovlen = n;
+    if (rd64(msg)) { mh.msg_name = &ss; mh.msg_namelen = sizeof ss; }
+    ssize_t r = recvmsg((int)A(0), &mh, 0);
+    if (r < 0) { t_wsa_err = errno_to_wsa(errno); RET(SOCKET_ERROR); }
+    if (rd64(msg)) {
+        int cap = (int)rd32(msg + 8);
+        int m = (int)mh.msg_namelen < cap ? (int)mh.msg_namelen : cap;
+        if (m > 0) memcpy((void *)(uintptr_t)rd64(msg), &ss, (size_t)m);
+        if (m >= 2) {
+            uint16_t wf = (uint16_t)posix_af_to_win(ss.ss_family);
+            memcpy((void *)(uintptr_t)rd64(msg), &wf, 2);
+        }
+        wr32(msg + 8, mh.msg_namelen);
+    }
+    if (A(2)) wr32(A(2), (uint32_t)r);
+    wsa_complete_ov(c, A(0), (uint32_t)r, A(3));
+    RET(0);
+}
+static void WSASendMsg_(CPU *c)
+{   /* (s, WSAMSG*, flags, &bytes, overlapped, routine) */
+    uint64_t msg = A(1);
+    if (!msg) { t_wsa_err = 10022; RET(SOCKET_ERROR); }
+    struct iovec iov[64];
+    int n = wsa_bufs_iov(rd64(msg + 16), rd32(msg + 24), iov, 64);
+    if (n < 0) { t_wsa_err = 10022; RET(SOCKET_ERROR); }
+    struct sockaddr_storage ss; socklen_t sl = 0;
+    struct msghdr mh; memset(&mh, 0, sizeof mh);
+    mh.msg_iov = iov; mh.msg_iovlen = n;
+    if (rd64(msg) && rd32(msg + 8) > 0) {
+        if (sockaddr_win_to_posix((const uint8_t *)(uintptr_t)rd64(msg), (int)rd32(msg + 8), &ss, &sl) < 0 ||
+            !is_loopback_addr(&ss)) { t_wsa_err = 10061; RET(SOCKET_ERROR); }
+        mh.msg_name = &ss; mh.msg_namelen = sl;
+    }
+    ssize_t r = sendmsg((int)A(0), &mh, MSG_NOSIGNAL);
+    if (r < 0) { t_wsa_err = errno_to_wsa(errno); RET(SOCKET_ERROR); }
+    if (A(3)) wr32(A(3), (uint32_t)r);
+    wsa_complete_ov(c, A(0), (uint32_t)r, A(4));
+    RET(0);
+}
+static void WSAIoctl_(CPU *c)
+{   /* (s, code, in, inLen, out, outLen, &bytes, overlapped, routine) */
+    uint32_t code = AU(1);
+    if (code == 0xC8000006u) {          /* SIO_GET_EXTENSION_FUNCTION_POINTER */
+        static const struct { uint8_t guid[16]; const char *name; w64_fn fn; } ext[] = {
+            { { 0xf0,0x7d,0x36,0xb5,0xac,0xcb,0xcf,0x11,0x95,0xca,0x00,0x80,0x5f,0x48,0xa1,0x92 }, "TransmitFile", TransmitFile_ },
+            { { 0xf1,0x7d,0x36,0xb5,0xac,0xcb,0xcf,0x11,0x95,0xca,0x00,0x80,0x5f,0x48,0xa1,0x92 }, "AcceptEx", AcceptEx_ },
+            { { 0xf2,0x7d,0x36,0xb5,0xac,0xcb,0xcf,0x11,0x95,0xca,0x00,0x80,0x5f,0x48,0xa1,0x92 }, "GetAcceptExSockaddrs", GetAcceptExSockaddrs_ },
+            { { 0xb9,0x07,0xa2,0x25,0xf3,0xdd,0x60,0x46,0x8e,0xe9,0x76,0xe5,0x8c,0x74,0x06,0x3e }, "ConnectEx", ConnectEx_ },
+            { { 0x11,0x2e,0xda,0x7f,0x30,0x86,0x6f,0x43,0xa0,0x31,0xf5,0x36,0xa6,0xee,0xc1,0x57 }, "DisconnectEx", DisconnectEx_ },
+            { { 0xa0,0x9d,0x68,0xd9,0x90,0x1f,0xd3,0x11,0x99,0x71,0x00,0xc0,0x4f,0x68,0xc8,0x76 }, "TransmitPackets", TransmitPackets_ },
+            { { 0xc8,0xd7,0x89,0xf6,0x1f,0x6f,0x6b,0x43,0x8a,0x53,0xe5,0x41,0x3e,0x35,0x13,0x22 }, "WSARecvMsg", WSARecvMsg_ },
+            { { 0x12,0xe7,0x41,0xa4,0x4f,0x75,0xca,0x43,0x84,0xa7,0x0d,0xfe,0xe4,0x4c,0xf6,0x0d }, "WSASendMsg", WSASendMsg_ },
+        };
+        if (!A(2) || AU(3) < 16 || !A(4) || AU(5) < 8) { t_wsa_err = 10022; RET(SOCKET_ERROR); }
+        for (size_t i = 0; i < sizeof ext / sizeof ext[0]; i++) {
+            if (!memcmp(AP(2), ext[i].guid, 16)) {
+                char nm[64];
+                snprintf(nm, sizeof nm, "mswsock.dll!%s", ext[i].name);
+                wr64(A(4), w64_hostfn(nm, ext[i].fn));
+                if (A(6)) wr32(A(6), 8);
+                w64_log("[wsa] WSAIoctl extension %s -> host fn", ext[i].name);
+                RET(0);
+            }
+        }
+        w64_log("[wsa] WSAIoctl unknown extension GUID %02x%02x%02x%02x-...",
+                ((uint8_t *)AP(2))[3], ((uint8_t *)AP(2))[2], ((uint8_t *)AP(2))[1], ((uint8_t *)AP(2))[0]);
+        t_wsa_err = 10022;
+        RET(SOCKET_ERROR);
+    }
+    if (code == 0x8004667Eu && A(2)) {  /* FIONBIO via WSAIoctl */
+        int fd = (int)A(0), fl = fcntl(fd, F_GETFL, 0);
+        if (fl < 0) { t_wsa_err = errno_to_wsa(errno); RET(SOCKET_ERROR); }
+        fcntl(fd, F_SETFL, rd32(A(2)) ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+        if (A(6)) wr32(A(6), 0);
+        RET(0);
+    }
+    if (code == 0x98000004u) {          /* SIO_KEEPALIVE_VALS: accept, ignore */
+        if (A(6)) wr32(A(6), 0);
+        RET(0);
+    }
+    w64_log("[wsa] WSAIoctl code %#x unsupported", code);
+    t_wsa_err = 10045;                  /* WSAEOPNOTSUPP */
+    RET(SOCKET_ERROR);
 }
 static void WSAGetLastError_(CPU *c) { RET((uint32_t)t_wsa_err); }
 static void WSASetLastError_(CPU *c) { t_wsa_err = AI(0); RETV(); }
@@ -1186,9 +1578,13 @@ static const w64_export_t extra_exports[] = {
     { "WS2_32.dll", "#20", sendto_ }, { "WS2_32.dll", "sendto", sendto_ },
     { "WS2_32.dll", "#21", setsockopt_ }, { "WS2_32.dll", "setsockopt", setsockopt_ },
     { "WS2_32.dll", "#22", shutdown_ }, { "WS2_32.dll", "shutdown", shutdown_ },
-    { "WS2_32.dll", "WSAIoctl", wsa_fail }, { "WS2_32.dll", "WSAPoll", WSAPoll_ }, { "WS2_32.dll", "WSARecv", wsa_fail },
-    { "WS2_32.dll", "WSASend", wsa_fail }, { "WS2_32.dll", "WSAEventSelect", wsa_fail },
-    { "WS2_32.dll", "WSAEnumNetworkEvents", wsa_fail }, { "WS2_32.dll", "WSASendDisconnect", wsa_fail },
+    { "WS2_32.dll", "WSAIoctl", WSAIoctl_ }, { "WS2_32.dll", "WSAPoll", WSAPoll_ }, { "WS2_32.dll", "WSARecv", WSARecv_ },
+    { "WS2_32.dll", "WSASend", WSASend_ }, { "WS2_32.dll", "WSASendTo", WSASendTo_ },
+    { "WS2_32.dll", "WSAEventSelect", WSAEventSelect_ },
+    { "WS2_32.dll", "WSAEnumNetworkEvents", WSAEnumNetworkEvents_ }, { "WS2_32.dll", "WSASendDisconnect", WSASendDisconnect_ },
+    { "mswsock.dll", "AcceptEx", AcceptEx_ }, { "mswsock.dll", "ConnectEx", ConnectEx_ },
+    { "mswsock.dll", "DisconnectEx", DisconnectEx_ }, { "mswsock.dll", "GetAcceptExSockaddrs", GetAcceptExSockaddrs_ },
+    { "mswsock.dll", "TransmitFile", TransmitFile_ }, { "mswsock.dll", "TransmitPackets", TransmitPackets_ },
     { "ADVAPI32.dll", "CryptAcquireContextW", CryptAcquireContextW_ },
     { "ADVAPI32.dll", "CryptReleaseContext", CryptReleaseContext_ },
     { "ADVAPI32.dll", "CryptGenRandom", CryptGenRandom_ },

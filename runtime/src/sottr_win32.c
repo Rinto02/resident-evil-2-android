@@ -1084,6 +1084,15 @@ static int errno_to_wsa_a(int e)
     case ENOTCONN: return 10057;
     case ETIMEDOUT: return 10060;
     case EINVAL: return 10022;
+    case EACCES: return 10013;            /* WSAEACCES */
+    case EPERM: return 10013;
+    case EMFILE: return 10024;
+    case ENFILE: return 10024;
+    case ENOBUFS: return 10055;
+    case ENOMEM: return 10055;
+    case EPIPE: return 10053;
+    case ECONNABORTED: return 10053;
+    case EHOSTUNREACH: return 10065;
     default: return 10050;                /* WSAENETDOWN */
     }
 }

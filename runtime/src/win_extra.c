@@ -583,12 +583,31 @@ static void RegCreateKeyExW_(CPU *c) { reg_create(c, 1, A(0), A(1), w64_arg(c, 7
 static void RegCreateKeyExA_(CPU *c) { reg_create(c, 0, A(0), A(1), w64_arg(c, 7), w64_arg(c, 8)); }
 static void RegCreateKeyW_(CPU *c) { reg_create(c, 1, A(0), A(1), A(2), 0); }
 static void RegCreateKeyA_(CPU *c) { reg_create(c, 0, A(0), A(1), A(2), 0); }
+static void reg_display_log(CPU *c, const char *what, const char *path, const char *name)
+{
+    static unsigned n;
+    if (n >= 80) return;
+    const char *hay[2] = { path, name };
+    for (int i = 0; i < 2; i++) {
+        if (!hay[i]) continue;
+        if (strcasestr(hay[i], "display") || strcasestr(hay[i], "video") ||
+            strcasestr(hay[i], "4d36e968") || strcasestr(hay[i], "driverdesc") ||
+            strcasestr(hay[i], "hardwareid") || strcasestr(hay[i], "class\\{") ||
+            strcasestr(hay[i], "control\\class") || strcasestr(hay[i], "enum\\pci")) {
+            n++;
+            w64_log("[reg] %s path='%s' name='%s' from %#llx", what, path ? path : "(null)",
+                    name ? name : "(null)", (unsigned long long)rd64(c->rsp));
+            return;
+        }
+    }
+}
 static void reg_open(CPU *c, int wide, uint64_t h, uint64_t sub, uint64_t out)
 {
     pthread_mutex_lock(&g_reg_mu); reg_load();
     char *s = wide ? wname(sub) : strdup(sub ? (const char *)(uintptr_t)sub : "");
     char path[512];
     int bad = key_path(h, s, path);
+    if (!bad) reg_display_log(c, "RegOpenKey", path, NULL);
     free(s);
     if (bad) { if (out) wr64(out, 0); pthread_mutex_unlock(&g_reg_mu); RET(6); }     /* ERROR_INVALID_HANDLE */
     if (!out) { pthread_mutex_unlock(&g_reg_mu); RET(87); }                          /* ERROR_INVALID_PARAMETER */
@@ -609,6 +628,7 @@ static void reg_query(CPU *c, int wide)
     char path[512];
     if (key_path(A(0), NULL, path)) { pthread_mutex_unlock(&g_reg_mu); RET(6); }
     char *n = wide ? wname(A(1)) : strdup(A(1) ? AS(1) : "");
+    reg_display_log(c, "RegQueryValueEx", path, n);
     regval_t *v = val_find(path, n);
     free(n);
     uint64_t ty = A(3), data = w64_arg(c, 4), cb = w64_arg(c, 5);

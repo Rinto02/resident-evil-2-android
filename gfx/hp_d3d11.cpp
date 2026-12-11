@@ -35,7 +35,7 @@ extern "C" HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMOD
 extern "C" HRESULT WINAPI CreateDXGIFactory1(REFIID, void**);
 
 namespace {
-enum { NK_GENERIC = 1, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16,
+enum { NK_GENERIC = 1, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16, NK_ENUM_ADAPTER = 30, NK_ENUM_OUTPUT = 31,
        NK_TR_MAP = 40, NK_TR_UPD, NK_TR_UPD1, NK_TR_DI, NK_TR_D, NK_TR_DII, NK_TR_DIN, NK_TEX2D, NK_TEX1D, NK_TEX3D, NK_BUF };
 enum { D_ADAPTER, D_ADAPTER1, D_ADAPTER2, D_ADAPTER3, D_OUTPUT, D_OUTPUT1 };
 
@@ -299,6 +299,20 @@ extern "C" uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t* a) {
     auto call = [&]() { return reinterpret_cast<NFn>(fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13]); };
     auto* c = reinterpret_cast<ID3D11DeviceContext*>(a[0]);
     switch (kind) {
+    case NK_ENUM_ADAPTER: {     /* IDXGIFactory::EnumAdapters[1](this, index, out**) */
+        uint64_t r = call();
+        static unsigned n;
+        if (n++ < 40) w64_log("[dxgi] EnumAdapters(%u) -> %#x adapter %p", uint32_t(a[1]), uint32_t(r),
+                              (a[2] && uint32_t(r) == 0) ? *reinterpret_cast<void**>(a[2]) : nullptr);
+        return r;
+    }
+    case NK_ENUM_OUTPUT: {      /* IDXGIAdapter::EnumOutputs(this, index, out**) */
+        uint64_t r = call();
+        static unsigned n;
+        if (n++ < 40) w64_log("[dxgi] EnumOutputs(%u) -> %#x output %p", uint32_t(a[1]), uint32_t(r),
+                              (a[2] && uint32_t(r) == 0) ? *reinterpret_cast<void**>(a[2]) : nullptr);
+        return r;
+    }
     case NK_TEX2D: {            // (this, desc*, initial data*, out**): HP_TEXLOG / HP_RESLOG
         auto* d = reinterpret_cast<const D3D11_TEXTURE2D_DESC*>(a[1]);
         static unsigned long n, bytes;
@@ -395,6 +409,7 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
     static const Slot adapter[] = {
         { vidx(&IDXGIAdapter::GetDesc), NK_DESC_FIRST + D_ADAPTER },
         { vidx(&IDXGIAdapter1::GetDesc1), NK_DESC_FIRST + D_ADAPTER1 },
+        { vidx(&IDXGIAdapter::EnumOutputs), NK_ENUM_OUTPUT },
         { vidx(&IDXGIAdapter2::GetDesc2), NK_DESC_FIRST + D_ADAPTER2 },
         { vidx(&IDXGIAdapter4::GetDesc3), NK_DESC_FIRST + D_ADAPTER3 },
     };
@@ -410,11 +425,13 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
     static const Slot factory[] = {
         { vidx(&IDXGIFactory::CreateSwapChain), NK_CREATE_SC },
         { vidx(&IDXGIFactory2::CreateSwapChainForHwnd), NK_CREATE_SC_HWND },
+        { vidx(&IDXGIFactory::EnumAdapters), NK_ENUM_ADAPTER },
+        { vidx(&IDXGIFactory1::EnumAdapters1), NK_ENUM_ADAPTER },
     };
     if (!g_logged_slots) {
         g_logged_slots = true;
         w64_log("[d3d11] vtable slots: ClearDSV %d MinLOD %d/%d, adapter desc %d/%d/%d/%d, output desc %d/%d",
-                ctx[0].idx, ctx[1].idx, ctx[2].idx, adapter[0].idx, adapter[1].idx, adapter[2].idx, adapter[3].idx,
+                ctx[0].idx, ctx[1].idx, ctx[2].idx, adapter[0].idx, adapter[1].idx, adapter[3].idx, adapter[4].idx,
                 output[0].idx, output[1].idx);
     }
     int k;
@@ -438,14 +455,15 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         };
         if ((k = probe<ID3D11DeviceContext1>(self, fn, tr, 7))) return k;
     }
-    if ((k = probe<IDXGIAdapter4>(self, fn, adapter, 4))) return k;
-    if ((k = probe<IDXGIAdapter1>(self, fn, adapter, 2))) return k;
+    if ((k = probe<IDXGIAdapter4>(self, fn, adapter, 5))) return k;
+    if ((k = probe<IDXGIAdapter1>(self, fn, adapter, 3))) return k;
     if ((k = probe<IDXGIOutput6>(self, fn, output, 2))) return k;
     if ((k = probe<IDXGIOutput>(self, fn, output, 1))) return k;
     if ((k = probe<IDXGISwapChain1>(self, fn, swap, 3))) return k;
     if ((k = probe<IDXGISwapChain>(self, fn, swap, 3))) return k;
-    if ((k = probe<IDXGIFactory2>(self, fn, factory, 2))) return k;
-    if ((k = probe<IDXGIFactory>(self, fn, factory, 1))) return k;
+    if ((k = probe<IDXGIFactory2>(self, fn, factory, 4))) return k;
+    if ((k = probe<IDXGIFactory1>(self, fn, factory, 4))) return k;
+    if ((k = probe<IDXGIFactory>(self, fn, factory, 3))) return k;
     // Fast register-only dispatch for hot ID3D11DeviceContext1 methods (avoids 10 guest stack reads/call)
     static const Slot ctx_fast[] = {
         { vidx(&ID3D11DeviceContext::VSSetConstantBuffers), NK_REG4 },
@@ -547,6 +565,35 @@ extern "C" int32_t hp_native_desc_call(int kind, void* self, uint64_t fn, void* 
     uint16_t* g = static_cast<uint16_t*>(out);
     for (size_t i = 0; i < nchars; i++) g[i] = uint16_t(name[i]);
     std::memcpy(static_cast<uint8_t*>(out) + nchars * 2, buf + nchars * sizeof(WCHAR), nsize - nchars * sizeof(WCHAR));
+    /* Adapter diagnostic: DXVK-native's GetAdapterLUID is a stub returning {0,0};
+     * titles that match adapters by LUID (or reject a zero LUID as "no adapter")
+     * need a stable nonzero one, identical across GetDesc* and D3DKMT. */
+    char nm[160]; size_t ni = 0;
+    for (size_t i = 0; i < nchars && name[i] && ni + 1 < sizeof nm; i++)
+        nm[ni++] = name[i] < 128 ? char(name[i]) : '?';
+    nm[ni] = 0;
+    static unsigned dn;
+    if (kind - NK_DESC_FIRST <= D_ADAPTER3) {
+        uint8_t* o = static_cast<uint8_t*>(out);
+        uint32_t vendor, device, subsys, rev; uint64_t vram, sysram, shared; uint32_t luid_lo; int32_t luid_hi;
+        std::memcpy(&vendor, o + 256, 4); std::memcpy(&device, o + 260, 4);
+        std::memcpy(&subsys, o + 264, 4); std::memcpy(&rev, o + 268, 4);
+        std::memcpy(&vram, o + 272, 8); std::memcpy(&sysram, o + 280, 8); std::memcpy(&shared, o + 288, 8);
+        std::memcpy(&luid_lo, o + 296, 4); std::memcpy(&luid_hi, o + 300, 4);
+        if (dn++ < 40)
+            w64_log("[dxgi] GetDesc%d '%s' vendor %#x device %#x subsys %#x rev %u vram %lluMB sys %lluMB shared %lluMB luid {%u,%d} -> {%u,1}",
+                    kind - NK_DESC_FIRST, nm, vendor, device, subsys, rev,
+                    (unsigned long long)(vram >> 20), (unsigned long long)(sysram >> 20),
+                    (unsigned long long)(shared >> 20), luid_lo, luid_hi, 0x534f5454u);
+        luid_lo = 0x534f5454u; luid_hi = 1;   /* stable nonzero, matches D3DKMT */
+        std::memcpy(o + 296, &luid_lo, 4); std::memcpy(o + 300, &luid_hi, 4);
+    } else if (dn++ < 40) {
+        uint8_t* o = static_cast<uint8_t*>(out);
+        int32_t coords[4]; uint32_t attached, rotation;
+        std::memcpy(coords, o + 64, 16); std::memcpy(&attached, o + 80, 4); std::memcpy(&rotation, o + 84, 4);
+        w64_log("[dxgi] GetOutputDesc%d '%s' rect %d,%d-%d,%d attached %u rotation %u",
+                kind - NK_DESC_FIRST - D_OUTPUT, nm, coords[0], coords[1], coords[2], coords[3], attached, rotation);
+    }
     return hr;
 }
 

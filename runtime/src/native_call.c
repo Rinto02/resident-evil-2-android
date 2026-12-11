@@ -188,7 +188,7 @@ void w64_native_call(CPU *c, uint64_t fn)
         goto generic;
     generic:
     default:
-        if (kind >= 40) {
+        if (kind >= 30) {
             uint64_t a[14];
             for (int i = 0; i < 14; i++) a[i] = A(i);
             c->rax = hp_native_trace(kind, fn, a);

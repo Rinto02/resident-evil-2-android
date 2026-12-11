@@ -1287,6 +1287,10 @@ static void SetupDiOpenDeviceInterfaceW_(CPU *c)
      * The only device this runtime enumerates is engine_compat.c's fake display
      * adapter (set handle 0x53455401, path \\?\DISPLAY1); open that, refuse
      * everything else. */
+    { char *path = A(1) ? w16_to_utf8(AW(1), -1) : NULL;
+      w64_log("[setupdi] OpenDeviceInterfaceW set=%#llx path='%s' flags=0x%x from %#llx",
+              (unsigned long long)A(0), path ? path : "(null)", AU(2), (unsigned long long)rd64(c->rsp));
+      free(path); }
     if (A(0) != 0x53455401ull) { w64_set_last_error(ERROR_FILE_NOT_FOUND); RET(0); }
     if (w64_arg(c, 3)) {
         uint64_t d = w64_arg(c, 3);

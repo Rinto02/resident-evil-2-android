@@ -960,16 +960,54 @@ static const uint8_t kGuidDisplayAdapter[16] = { /* {5b45201d-f2f2-4f3b-85bb-30f
     0x1d, 0x20, 0x45, 0x5b, 0xf2, 0xf2, 0x3b, 0x4f,
     0x85, 0xbb, 0x30, 0xff, 0x1f, 0x95, 0x35, 0x99
 };
+static int setupdi_is_display_guid(const uint8_t *guid)
+{
+    return guid && (memcmp(guid, kGuidDisplayArrival, 16) == 0 ||
+                    memcmp(guid, kGuidDevClassDisplay, 16) == 0 ||
+                    memcmp(guid, kGuidDisplayAdapter, 16) == 0);
+}
+static void setupdi_log_guid(const char *what, CPU *c, const uint8_t *guid, const char *enumerator, uint32_t flags)
+{
+    static unsigned n;
+    if (n++ >= 60) return;
+    if (guid) {
+        uint32_t d1; uint16_t d2, d3;
+        memcpy(&d1, guid, 4); memcpy(&d2, guid + 4, 2); memcpy(&d3, guid + 6, 2);
+        w64_log("[setupdi] %s guid={%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x} enumerator='%s' flags=0x%x from %#llx",
+                what, d1, d2, d3, guid[8], guid[9], guid[10], guid[11], guid[12], guid[13], guid[14], guid[15],
+                enumerator ? enumerator : "(null)", flags, (unsigned long long)rd64(c->rsp));
+    } else {
+        w64_log("[setupdi] %s guid=(null) enumerator='%s' flags=0x%x from %#llx",
+                what, enumerator ? enumerator : "(null)", flags, (unsigned long long)rd64(c->rsp));
+    }
+}
 static void setupdi_GetClassDevsW_(CPU *c)
 {
     const uint8_t *guid = AP(0);
-    if (guid) {
-        const uint32_t *g = (const uint32_t *)guid;
-        w64_log("[setupdi] GetClassDevsW guid=%08x-%04x-%04x flags=0x%x", g[0], g[1] & 0xffff, g[1] >> 16, AU(3));
-        if (memcmp(guid, kGuidDisplayArrival, 16) == 0 ||
-            memcmp(guid, kGuidDevClassDisplay, 16) == 0 ||
-            memcmp(guid, kGuidDisplayAdapter, 16) == 0) RET(FAKE_DISPLAY_DEVINFO);
-    }
+    char *en = A(1) ? w16_to_utf8(AW(1), -1) : NULL;
+    setupdi_log_guid("GetClassDevsW", c, guid, en, AU(3));
+    int display = setupdi_is_display_guid(guid) ||
+                  (en && (strcasestr(en, "DISPLAY") || strcasestr(en, "PCI"))) ||
+                  (!guid && (AU(3) & 4u /* DIGCF_ALLCLASSES */));
+    free(en);
+    if (display) RET(FAKE_DISPLAY_DEVINFO);
+    RET(0);
+}
+static void setupdi_GetClassDevsExW_(CPU *c)
+{   /* (guid, enumerator, hwnd, flags, devInfoSet, machine, reserved): same set */
+    const uint8_t *guid = AP(0);
+    char *en = A(1) ? w16_to_utf8(AW(1), -1) : NULL;
+    setupdi_log_guid("GetClassDevsExW", c, guid, en, AU(3));
+    int display = setupdi_is_display_guid(guid) || (en && strcasestr(en, "DISPLAY"));
+    free(en);
+    if (display) RET(FAKE_DISPLAY_DEVINFO);
+    RET(0);
+}
+static void setupdi_GetClassDevsExA_(CPU *c)
+{
+    const uint8_t *guid = AP(0);
+    setupdi_log_guid("GetClassDevsExA", c, guid, A(1) ? AS(1) : NULL, AU(3));
+    if (setupdi_is_display_guid(guid) || (A(1) && strcasestr(AS(1), "DISPLAY"))) RET(FAKE_DISPLAY_DEVINFO);
     RET(0);
 }
 static void setupdi_EnumDeviceInfo_(CPU *c)
@@ -996,6 +1034,8 @@ static void setupdi_GetDeviceInstanceIdW_(CPU *c)
 static void setupdi_EnumDeviceInterfaces_(CPU *c)
 {
     /* (hDevInfo, pDevInfoData, pInterfaceClassGuid, memberIndex, pInterfaceData) */
+    setupdi_log_guid("EnumDeviceInterfaces", c, AP(2), NULL, AU(3));
+    w64_log("[setupdi] EnumDeviceInterfaces set=%#llx index=%u", (unsigned long long)A(0), AU(3));
     if (A(0) != FAKE_DISPLAY_DEVINFO || AU(3) != 0) RET(0);
     uint8_t *out = (uint8_t *)AP(4);
     if (out) {
@@ -1023,6 +1063,9 @@ static void setupdi_GetDeviceInterfaceDetailW_(CPU *c)
 static void setupdi_GetDeviceRegistryPropertyW_(CPU *c)
 {
     /* (hDevInfo, pDevInfoData, prop, pRegDataType, pBuf, bufSize, pReqSize) */
+    static unsigned n;
+    if (n++ < 60) w64_log("[setupdi] GetDeviceRegistryPropertyW set=%#llx prop=%u bufSize=%u from %#llx",
+                          (unsigned long long)A(0), AU(2), AU(5), (unsigned long long)rd64(c->rsp));
     if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
     static const uint16_t kDesc[] = { 'A','n','d','r','o','i','d',' ','V','u','l','k','a','n',' ','G','P','U',0 };
     uint32_t need = (uint32_t)sizeof(kDesc);
@@ -1032,13 +1075,59 @@ static void setupdi_GetDeviceRegistryPropertyW_(CPU *c)
     memcpy(AP(4), kDesc, sizeof(kDesc));
     RET(1);
 }
+static void setupdi_GetDeviceRegistryPropertyA_(CPU *c)
+{
+    static const char kDesc[] = "Android Vulkan GPU";
+    static unsigned n;
+    if (n++ < 60) w64_log("[setupdi] GetDeviceRegistryPropertyA set=%#llx prop=%u bufSize=%u from %#llx",
+                          (unsigned long long)A(0), AU(2), AU(5), (unsigned long long)rd64(c->rsp));
+    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
+    if (A(3)) wr32(A(3), 1);
+    if (w64_arg(c, 6)) wr32(w64_arg(c, 6), (uint32_t)sizeof(kDesc));
+    if (!A(4) || AU(5) < sizeof(kDesc)) RET(0);
+    memcpy(AP(4), kDesc, sizeof(kDesc));
+    RET(1);
+}
+static void setupdi_GetDeviceInstanceIdA_(CPU *c)
+{
+    static const char kId[] = "PCI\\VEN_1002&DEV_7340";
+    w64_log("[setupdi] GetDeviceInstanceIdA set=%#llx", (unsigned long long)A(0));
+    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
+    if (A(3)) wr32(A(3), (uint32_t)sizeof(kId));
+    if (!A(2) || AU(4) < sizeof(kId)) { w64_set_last_error(122); RET(0); }
+    memcpy(AP(2), kId, sizeof(kId));
+    RET(1);
+}
+static void setupdi_GetDeviceInterfaceDetailA_(CPU *c)
+{
+    static const char kDevPath[] = "\\\\?\\DISPLAY1";
+    uint32_t need = 4u + (uint32_t)sizeof(kDevPath);
+    w64_log("[setupdi] GetDeviceInterfaceDetailA set=%#llx size=%u", (unsigned long long)A(0), AU(3));
+    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
+    if (A(4)) wr32(A(4), need);
+    if (!A(2) || AU(3) < need) RET(0);
+    memcpy((uint8_t *)AP(2) + 4, kDevPath, sizeof(kDevPath));
+    RET(1);
+}
+static void setupdi_OpenDeviceInfo_(CPU *c)
+{   /* (devInfoSet, instanceId, hwnd, flags, devInfoData) */
+    w64_log("[setupdi] OpenDeviceInfo set=%#llx flags=0x%x from %#llx",
+            (unsigned long long)A(0), AU(3), (unsigned long long)rd64(c->rsp));
+    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
+    if (w64_arg(c, 4)) {
+        memcpy((uint8_t *)(uintptr_t)w64_arg(c, 4) + 4, kGuidDevClassDisplay, 16);
+        wr32(w64_arg(c, 4) + 20, 1);
+    }
+    RET(1);
+}
 static void d3dkmt_OpenAdapterFromDeviceName_(CPU *c)
 {
     /* D3DKMT_OPENADAPTERFROMDEVICENAME: +0 pDeviceName, +8 hAdapter, +12 AdapterLuid(8) */
     uint64_t p = A(0);
     if (!p) RET(0xC000000Du);
     wr32(p + 8, 1);     /* hAdapter */
-    wr64(p + 12, 0);    /* AdapterLuid matching DXVK native LUID {0,0} */
+    wr64(p + 12, 0x00000001534f5454ull);    /* AdapterLuid matching GetDesc* fixup {0x534f5454,1} */
+    w64_log("[d3dkmt] OpenAdapterFromDeviceName -> hAdapter 1 luid {0x534f5454,1}");
     RET(0);             /* STATUS_SUCCESS */
 }
 static void d3dkmt_QueryStatistics_(CPU *c)
@@ -1144,6 +1233,13 @@ static const w64_export_t engine_compat_exports[] = {
     R("SETUPAPI.dll", "SetupDiGetDeviceRegistryPropertyW", setupdi_GetDeviceRegistryPropertyW_),
     R("SETUPAPI.dll", "SetupDiGetDeviceInstanceIdW", setupdi_GetDeviceInstanceIdW_),
     R("SETUPAPI.dll", "SetupDiDestroyDeviceInfoList", ret_one_),
+    R("SETUPAPI.dll", "SetupDiGetClassDevsExW", setupdi_GetClassDevsExW_),
+    R("SETUPAPI.dll", "SetupDiGetClassDevsExA", setupdi_GetClassDevsExA_),
+    R("SETUPAPI.dll", "SetupDiGetDeviceRegistryPropertyA", setupdi_GetDeviceRegistryPropertyA_),
+    R("SETUPAPI.dll", "SetupDiGetDeviceInstanceIdA", setupdi_GetDeviceInstanceIdA_),
+    R("SETUPAPI.dll", "SetupDiGetDeviceInterfaceDetailA", setupdi_GetDeviceInterfaceDetailA_),
+    R("SETUPAPI.dll", "SetupDiOpenDeviceInfoW", setupdi_OpenDeviceInfo_),
+    R("SETUPAPI.dll", "SetupDiOpenDeviceInfoA", setupdi_OpenDeviceInfo_),
     R("HID.DLL", "HidD_GetHidGuid", hid_GetHidGuid_),
     R("HID.DLL", "HidD_GetAttributes", ret_zero_),
     R("HID.DLL", "HidD_GetPreparsedData", ret_zero_),

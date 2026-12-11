@@ -144,7 +144,33 @@ static void GetDeviceCaps_(CPU *c)
 static void iphlp_none(CPU *c) { RET(232); }              /* ERROR_NO_DATA */
 static void HidD_GetHidGuid_(CPU *c) { memset(AP(0), 0, 16); RETV(); }
 /* an empty device list: Unity re-polls its XInput pads after walking it (a failure skips that) */
-static void SetupDiGetClassDevsA_(CPU *c) { RET(0x5E7D0001u); }
+static void SetupDiGetClassDevsA_(CPU *c)
+{
+    /* (guid, enumerator, hwnd, flags): display class/adapter/arrival GUIDs get the
+     * fake display set; anything else the empty HID set. Log every query: SOTTR's
+     * "No display adapter" check may come through the A variant. */
+    static const uint8_t kDisplayGuids[3][16] = {
+        { 0x68, 0xe9, 0x36, 0x4d, 0x25, 0xe3, 0xce, 0x11, 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18 },
+        { 0x1d, 0x20, 0x45, 0x5b, 0xf2, 0xf2, 0x3b, 0x4f, 0x85, 0xbb, 0x30, 0xff, 0x1f, 0x95, 0x35, 0x99 },
+        { 0x80, 0x51, 0xa0, 0x1c, 0x99, 0xa6, 0x0a, 0x45, 0x9a, 0x0c, 0xde, 0x4f, 0xbe, 0x3d, 0xdd, 0x89 },
+    };
+    const uint8_t *guid = AP(0);
+    static unsigned n;
+    if (n++ < 60) {
+        if (guid) {
+            uint32_t d1; uint16_t d2, d3;
+            memcpy(&d1, guid, 4); memcpy(&d2, guid + 4, 2); memcpy(&d3, guid + 6, 2);
+            w64_log("[setupdi] GetClassDevsA guid={%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x} enumerator='%s' flags=0x%x from %#llx",
+                    d1, d2, d3, guid[8], guid[9], guid[10], guid[11], guid[12], guid[13], guid[14], guid[15],
+                    A(1) ? AS(1) : "(null)", AU(3), (unsigned long long)rd64(c->rsp));
+        } else w64_log("[setupdi] GetClassDevsA guid=(null) enumerator='%s' flags=0x%x from %#llx",
+                       A(1) ? AS(1) : "(null)", AU(3), (unsigned long long)rd64(c->rsp));
+    }
+    for (int i = 0; i < 3; i++)
+        if (guid && memcmp(guid, kDisplayGuids[i], 16) == 0) RET(0x53455401u);
+    if (A(1) && strcasestr(AS(1), "DISPLAY")) RET(0x53455401u);
+    RET(0x5E7D0001u);
+}
 static void SetupDiEnum_(CPU *c)
 {
     /* SetupDiEnumDeviceInfo(hDevInfo, index, pDevInfoData): serve one fake display
@@ -154,6 +180,9 @@ static void SetupDiEnum_(CPU *c)
         0x68, 0xe9, 0x36, 0x4d, 0x25, 0xe3, 0xce, 0x11,
         0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18
     };
+    static unsigned dn;
+    if (dn++ < 60) w64_log("[setupdi] EnumDeviceInfo set=%#llx index=%u from %#llx",
+                           (unsigned long long)A(0), AU(1), (unsigned long long)rd64(c->rsp));
     if (A(0) == 0x53455401ull && AU(1) == 0 && A(2)) {
         memcpy((uint8_t *)AP(2) + 4, kDisplayGuid, 16);
         wr32(A(2) + 20, 1);   /* DevInst */

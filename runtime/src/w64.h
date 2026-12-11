@@ -139,6 +139,7 @@ void w64_native_call(CPU *c, uint64_t fn);
 void    *w64_handle_get(uint64_t h, int type);
 int      w64_handle_type(uint64_t h);
 void     w64_handle_close(uint64_t h);
+void     w64_signal_event(uint64_t h);   /* SetEvent semantics, for overlapped I/O completion */
 
 /* last error lives in the TEB like on Windows */
 void     w64_set_last_error(uint32_t e);

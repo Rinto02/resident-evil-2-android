@@ -322,6 +322,19 @@ static void CreateFileA_(CPU *c)
     RET(open_file(p, AU(1), AU(4), AU(5)));
 }
 
+/* Overlapped I/O here completes synchronously, but completion must still
+ * signal OVERLAPPED.hEvent: SOTTR's async file thread waits INFINITE on
+ * that event before GetOverlappedResult, so an unsignaled event hangs
+ * boot in the DLC/bigfile scan. Low bit of hEvent suppresses signaling
+ * (completion-port convention). */
+static void ov_complete(uint64_t ov, ssize_t n)
+{
+    if (!ov) return;
+    wr64(ov, n < 0 ? 0xC0000001ull /* STATUS_UNSUCCESSFUL */ : 0);
+    wr64(ov + 8, n < 0 ? 0 : (uint64_t)n);
+    uint64_t ev = rd64(ov + 24);
+    if (ev && !(ev & 1)) w64_signal_event(ev);
+}
 static void ReadFile_(CPU *c)
 {
     fobj_t *o = fobj(A(0));
@@ -331,10 +344,10 @@ static void ReadFile_(CPU *c)
     if (ov) {
         off_t off = (off_t)(rd32(ov + 16) | ((uint64_t)rd32(ov + 20) << 32));
         n = pread(o->fd, AP(1), AU(2), off);
-        if (n >= 0) { wr64(ov, 0); wr64(ov + 8, (uint64_t)n); }
     } else {
         n = read(o->fd, AP(1), AU(2));
     }
+    ov_complete(ov, n);
     if (n < 0) { w64_set_last_error(errno_to_win(errno)); if (A(3)) wr32(A(3), 0); RET(0); }
     if (A(3)) wr32(A(3), (uint32_t)n);
     if (ov && n == 0 && AU(2)) { w64_set_last_error(38 /* ERROR_HANDLE_EOF */); RET(0); }
@@ -377,6 +390,7 @@ static void WriteFile_(CPU *c)
     } else {
         n = write(o->fd, AP(1), AU(2));
     }
+    ov_complete(ov, n);
     if (n < 0) { w64_set_last_error(errno_to_win(errno)); RET(0); }
     if (A(3)) wr32(A(3), (uint32_t)n);
     RET(1);

@@ -1072,6 +1072,11 @@ static void SetEvent_(CPU *c)
     event_set_fast(o);
     RET(1);
 }
+void w64_signal_event(uint64_t h)
+{
+    wobj_t *o = wobj(h);
+    if (o) event_set_fast(o);
+}
 static void ResetEvent_(CPU *c)
 {
     wobj_t *o = wobj(A(0));

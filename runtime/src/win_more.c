@@ -145,7 +145,23 @@ static void iphlp_none(CPU *c) { RET(232); }              /* ERROR_NO_DATA */
 static void HidD_GetHidGuid_(CPU *c) { memset(AP(0), 0, 16); RETV(); }
 /* an empty device list: Unity re-polls its XInput pads after walking it (a failure skips that) */
 static void SetupDiGetClassDevsA_(CPU *c) { RET(0x5E7D0001u); }
-static void SetupDiEnum_(CPU *c) { w64_set_last_error(259 /* ERROR_NO_MORE_ITEMS */); RET(0); }
+static void SetupDiEnum_(CPU *c)
+{
+    /* SetupDiEnumDeviceInfo(hDevInfo, index, pDevInfoData): serve one fake display
+     * adapter for the display devinfo set (0x53455401); SOTTR exits with
+     * "No display adapter installed" when enumeration is empty. */
+    static const uint8_t kDisplayGuid[16] = {
+        0x68, 0xe9, 0x36, 0x4d, 0x25, 0xe3, 0xce, 0x11,
+        0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18
+    };
+    if (A(0) == 0x53455401ull && AU(1) == 0 && A(2)) {
+        memcpy((uint8_t *)AP(2) + 4, kDisplayGuid, 16);
+        wr32(A(2) + 20, 1);   /* DevInst */
+        wr64(A(2) + 24, 0);   /* Reserved */
+        RET(1);
+    }
+    w64_set_last_error(259 /* ERROR_NO_MORE_ITEMS */); RET(0);
+}
 static void PathCanonicalizeW_(CPU *c) { size_t n = w16len(AW(1)) + 1; memmove(AP(0), AP(1), n * 2); RET(1); }
 static void SHFileOperationW_(CPU *c) { RET(1); }         /* non-zero: failed */
 static void PropVariantCopy_(CPU *c) { memcpy(AP(0), AP(1), 24); RET(0); }

@@ -952,11 +952,46 @@ static uint64_t re2_vram_budget_bytes(void)
     if (vram > (8ull << 30)) vram = 8ull << 30;
     return vram;
 }
+static const uint8_t kGuidDevClassDisplay[16] = { /* {4d36e968-e325-11ce-bfc1-08002be10318} */
+    0x68, 0xe9, 0x36, 0x4d, 0x25, 0xe3, 0xce, 0x11,
+    0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18
+};
+static const uint8_t kGuidDisplayAdapter[16] = { /* {5b45201d-f2f2-4f3b-85bb-30ff1f953599} */
+    0x1d, 0x20, 0x45, 0x5b, 0xf2, 0xf2, 0x3b, 0x4f,
+    0x85, 0xbb, 0x30, 0xff, 0x1f, 0x95, 0x35, 0x99
+};
 static void setupdi_GetClassDevsW_(CPU *c)
 {
-    const void *guid = AP(0);
-    if (guid && memcmp(guid, kGuidDisplayArrival, 16) == 0) RET(FAKE_DISPLAY_DEVINFO);
+    const uint8_t *guid = AP(0);
+    if (guid) {
+        const uint32_t *g = (const uint32_t *)guid;
+        w64_log("[setupdi] GetClassDevsW guid=%08x-%04x-%04x flags=0x%x", g[0], g[1] & 0xffff, g[1] >> 16, AU(3));
+        if (memcmp(guid, kGuidDisplayArrival, 16) == 0 ||
+            memcmp(guid, kGuidDevClassDisplay, 16) == 0 ||
+            memcmp(guid, kGuidDisplayAdapter, 16) == 0) RET(FAKE_DISPLAY_DEVINFO);
+    }
     RET(0);
+}
+static void setupdi_EnumDeviceInfo_(CPU *c)
+{
+    /* (hDevInfo, memberIndex, pDevInfoData) SP_DEVINFO_DATA: cbSize, ClassGuid, DevInst, Reserved */
+    if (A(0) != FAKE_DISPLAY_DEVINFO || AU(1) != 0 || !A(2)) {
+        w64_set_last_error(259); RET(0);
+    }
+    memcpy((uint8_t *)AP(2) + 4, kGuidDevClassDisplay, 16);
+    wr32(A(2) + 20, 1);
+    wr64(A(2) + 24, 0);
+    RET(1);
+}
+static void setupdi_GetDeviceInstanceIdW_(CPU *c)
+{
+    static const uint16_t kId[] = { 'P','C','I','\\','V','E','N','_','1','0','0','2','&','D','E','V','_','7','3','4','0',0 };
+    uint32_t need = (uint32_t)(sizeof(kId) / 2);
+    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
+    if (A(3)) wr32(A(3), need);
+    if (!A(2) || AU(4) < need) { w64_set_last_error(122); RET(0); }
+    memcpy(AP(2), kId, sizeof(kId));
+    RET(1);
 }
 static void setupdi_EnumDeviceInterfaces_(CPU *c)
 {
@@ -1105,9 +1140,9 @@ static const w64_export_t re2_compat_exports[] = {
     R("SETUPAPI.dll", "SetupDiGetClassDevsW", setupdi_GetClassDevsW_),
     R("SETUPAPI.dll", "SetupDiEnumDeviceInterfaces", setupdi_EnumDeviceInterfaces_),
     R("SETUPAPI.dll", "SetupDiGetDeviceInterfaceDetailW", setupdi_GetDeviceInterfaceDetailW_),
-    R("SETUPAPI.dll", "SetupDiEnumDeviceInfo", ret_zero_),
+    R("SETUPAPI.dll", "SetupDiEnumDeviceInfo", setupdi_EnumDeviceInfo_),
     R("SETUPAPI.dll", "SetupDiGetDeviceRegistryPropertyW", setupdi_GetDeviceRegistryPropertyW_),
-    R("SETUPAPI.dll", "SetupDiGetDeviceInstanceIdW", ret_zero_),
+    R("SETUPAPI.dll", "SetupDiGetDeviceInstanceIdW", setupdi_GetDeviceInstanceIdW_),
     R("SETUPAPI.dll", "SetupDiDestroyDeviceInfoList", ret_one_),
     R("HID.DLL", "HidD_GetHidGuid", hid_GetHidGuid_),
     R("HID.DLL", "HidD_GetAttributes", ret_zero_),

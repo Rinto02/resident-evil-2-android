@@ -5,6 +5,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Path;
+import android.graphics.Typeface;
 import android.util.SparseArray;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -27,25 +29,23 @@ public class PadView extends View {
 
     private static final class Btn {
         final String label; final int bits; final RectF r = new RectF(); final boolean round;
-        final int color; // Xbox face-button color, 0 = neutral dark
+        final int shape; // 0 glass round/rect, 1 angled-left, 2 angled-right, 3 dpad arrow, 4 pill
         Btn(String label, int bits, boolean round) { this(label, bits, round, 0); }
-        Btn(String label, int bits, boolean round, int color) {
-            this.label = label; this.bits = bits; this.round = round; this.color = color;
+        Btn(String label, int bits, boolean round, int shape) {
+            this.label = label; this.bits = bits; this.round = round; this.shape = shape;
         }
     }
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
             text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Btn[] btns = {
-        new Btn("A", A, true, Color.rgb(16, 124, 16)),   // Xbox green
-        new Btn("B", B, true, Color.rgb(196, 43, 28)),   // Xbox red
-        new Btn("X", X, true, Color.rgb(0, 103, 192)),   // Xbox blue
-        new Btn("Y", Y, true, Color.rgb(247, 185, 0)),   // Xbox yellow
-        new Btn("LB", LB, false), new Btn("RB", RB, false), new Btn("LT", LT, false), new Btn("RT", RT, false),
-        new Btn("View", BACK, false), new Btn("Menu", START, false),
-        new Btn("LS", LS, true), new Btn("RS", RS, true),
-        new Btn("↑", DPAD_UP, false), new Btn("↓", DPAD_DOWN, false),
-        new Btn("←", DPAD_LEFT, false), new Btn("→", DPAD_RIGHT, false),
+        new Btn("A", A, true), new Btn("B", B, true), new Btn("X", X, true), new Btn("Y", Y, true),
+        new Btn("LB", LB, false, 1), new Btn("RB", RB, false, 2),
+        new Btn("LT", LT, false, 1), new Btn("RT", RT, false, 2),
+        new Btn("⧉", BACK, false, 4), new Btn("≡", START, false, 4),
+        new Btn("L3", LS, true), new Btn("R3", RS, true),
+        new Btn("", DPAD_UP, false, 3), new Btn("", DPAD_DOWN, false, 3),
+        new Btn("", DPAD_LEFT, false, 3), new Btn("", DPAD_RIGHT, false, 3),
     };
     private final RectF toggle = new RectF();
     private boolean shown;
@@ -99,9 +99,10 @@ public class PadView extends View {
         else if ("off".equals(touchMode)) shown = false;
         else shown = !hasHardwareGamepad();
         stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(3f);
-        stroke.setColor(Color.argb(170, 255, 255, 255));
-        text.setColor(Color.argb(225, 255, 255, 255));
+        stroke.setStrokeWidth(1.6f);
+        stroke.setColor(Color.argb(95, 255, 255, 255));
+        text.setColor(Color.argb(235, 255, 255, 255));
+        text.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         text.setTextAlign(Paint.Align.CENTER);
     }
 
@@ -113,57 +114,80 @@ public class PadView extends View {
         btns[1].r.set(cx + d - b, cy - b, cx + d + b, cy + b);   // B right
         btns[2].r.set(cx - d - b, cy - b, cx - d + b, cy + b);   // X left
         btns[3].r.set(cx - b, cy - d - b, cx + b, cy - d + b);   // Y top
-        float sw = u * 2.1f, sh = u * 0.9f;
-        btns[4].r.set(u * 0.5f, h - u * 6.4f, u * 0.5f + sw, h - u * 6.4f + sh);         // LB
-        btns[6].r.set(u * 0.5f, h - u * 7.6f, u * 0.5f + sw, h - u * 7.6f + sh);         // LT (Aim)
-        btns[5].r.set(w - u * 0.5f - sw, h - u * 6.4f, w - u * 0.5f, h - u * 6.4f + sh); // RB
-        btns[7].r.set(w - u * 0.5f - sw, h - u * 7.6f, w - u * 0.5f, h - u * 7.6f + sh); // RT (Fire)
-        btns[8].r.set(w / 2f - u * 2.5f, u * 0.4f, w / 2f - u * 0.35f, u * 1.2f);        // View (Back/Map)
-        btns[9].r.set(w / 2f + u * 0.35f, u * 0.4f, w / 2f + u * 2.5f, u * 1.2f);        // Menu (Start)
-        float sb = u * 0.52f;
-        btns[10].r.set(stickCx + stickR * 1.25f - sb, stickCy + stickR * 0.85f - sb, stickCx + stickR * 1.25f + sb, stickCy + stickR * 0.85f + sb);
-        /* Dedicated Right Analog Stick (camera look) between D-Pad and face buttons */
-        rStickR = u * 1.35f;
-        rStickCx = w - u * 6.3f;
-        rStickCy = h - u * 2.5f;
-        btns[11].r.set(rStickCx - rStickR * 1.25f - sb, rStickCy + rStickR * 0.85f - sb, rStickCx - rStickR * 1.25f + sb, rStickCy + rStickR * 0.85f + sb);
-        /* D-Pad (SOTTR quick slots) positioned cleanly right of the left stick */
-        float dcx = stickCx + u * 3.1f, dcy = h - u * 4.4f, db = u * 0.48f, dd = u * 1.06f;
-        btns[12].r.set(dcx - db, dcy - dd - db, dcx + db, dcy - dd + db); // Up
-        btns[13].r.set(dcx - db, dcy + dd - db, dcx + db, dcy + dd + db); // Down
-        btns[14].r.set(dcx - dd - db, dcy - db, dcx - dd + db, dcy + db); // Left
-        btns[15].r.set(dcx + dd - db, dcy - db, dcx + dd + db, dcy + db); // Right
-        toggle.set(w - u * 2.0f, u * 0.4f, w - u * 0.4f, u * 1.2f);
+        float sw = u * 2.7f, sh = u * 1.15f;
+        btns[6].r.set(u * 0.45f, u * 0.65f, u * 0.45f + sw, u * 0.65f + sh);            // LT top-left angled
+        btns[4].r.set(u * 0.45f, u * 2.05f, u * 0.45f + sw, u * 2.05f + sh);            // LB
+        btns[7].r.set(w - u * 0.45f - sw, u * 0.65f, w - u * 0.45f, u * 0.65f + sh);    // RT
+        btns[5].r.set(w - u * 0.45f - sw, u * 2.05f, w - u * 0.45f, u * 2.05f + sh);    // RB
+        float pw = u * 1.9f, ph = u * 0.85f;
+        btns[8].r.set(w / 2f - pw - u * 0.45f, h - ph - u * 0.35f, w / 2f - u * 0.45f, h - u * 0.35f); // View pill bottom
+        btns[9].r.set(w / 2f + u * 0.45f, h - ph - u * 0.35f, w / 2f + u * 0.45f + pw, h - u * 0.35f); // Menu pill
+        float sb = u * 0.58f;
+        btns[10].r.set(u * 0.95f - sb, u * 4.1f - sb, u * 0.95f + sb, u * 4.1f + sb);   // L3 left circle
+        rStickR = u * 1.5f;
+        rStickCx = w - u * 6.6f;
+        rStickCy = h - u * 2.6f;
+        btns[11].r.set(w - u * 0.95f - sb, u * 4.1f - sb, w - u * 0.95f + sb, u * 4.1f + sb); // R3
+        float dcx = stickCx + u * 3.6f, dcy = h - u * 3.3f, db = u * 0.52f, dd = u * 1.12f;
+        btns[12].r.set(dcx - db, dcy - dd - db, dcx + db, dcy - dd + db);
+        btns[13].r.set(dcx - db, dcy + dd - db, dcx + db, dcy + dd + db);
+        btns[14].r.set(dcx - dd - db, dcy - db, dcx - dd + db, dcy + db);
+        btns[15].r.set(dcx + dd - db, dcy - db, dcx + dd + db, dcy + db);
+        toggle.set(w / 2f - u * 0.85f, u * 0.25f, w / 2f + u * 0.85f, u * 0.95f);
         text.setTextSize(u * 0.42f);
     }
 
     @Override protected void onDraw(Canvas cv) {
-        fill.setColor(Color.argb(95, 0, 0, 0));
-        cv.drawRoundRect(toggle, 12, 12, fill);
-        cv.drawRoundRect(toggle, 12, 12, stroke);
+        fill.setColor(Color.argb(70, 0, 0, 0));
+        cv.drawRoundRect(toggle, toggle.height() / 2, toggle.height() / 2, fill);
         cv.drawText(shown ? "Pad ✕" : "Pad", toggle.centerX(), toggle.centerY() + text.getTextSize() / 3, text);
         if (!shown) return;
-        fill.setColor(Color.argb(58, 255, 255, 255));
-        cv.drawCircle(stickCx, stickCy, stickR, fill);
-        cv.drawCircle(stickCx, stickCy, stickR, stroke);
-        fill.setColor(Color.argb(145, 255, 255, 255));
-        cv.drawCircle(stickCx + lx * stickR, stickCy - ly * stickR, stickR * 0.4f, fill);
-        /* Right Analog Stick (Camera Look) */
-        fill.setColor(Color.argb(58, 255, 255, 255));
-        cv.drawCircle(rStickCx, rStickCy, rStickR, fill);
-        cv.drawCircle(rStickCx, rStickCy, rStickR, stroke);
-        fill.setColor(Color.argb(145, 255, 255, 255));
-        cv.drawCircle(rStickCx + rx * rStickR, rStickCy - ry * rStickR, rStickR * 0.4f, fill);
-        for (Btn b : btns) {
+        // sticks: translucent glass base + light knob
+        for (int i = 0; i < 2; i++) {
+            float cx = i == 0 ? stickCx : rStickCx, cy = i == 0 ? stickCy : rStickCy;
+            float r = i == 0 ? stickR : rStickR;
+            float kx = i == 0 ? lx : rx, ky = i == 0 ? ly : ry;
+            fill.setColor(Color.argb(38, 255, 255, 255));
+            cv.drawCircle(cx, cy, r, fill);
+            cv.drawCircle(cx, cy, r, stroke);
+            fill.setColor(Color.argb(120, 255, 255, 255));
+            cv.drawCircle(cx + kx * r * 0.55f, cy - ky * r * 0.55f, r * 0.42f, fill);
+        }
+        Path path = new Path();
+        for (int i = 0; i < btns.length; i++) {
+            Btn b = btns[i];
             boolean down = (held & b.bits) != 0;
-            if (b.color != 0) {
-                fill.setColor(Color.argb(down ? 235 : 165, Color.red(b.color), Color.green(b.color), Color.blue(b.color)));
-            } else {
-                fill.setColor(down ? Color.argb(175, 218, 56, 58) : Color.argb(75, 0, 0, 0));
+            fill.setColor(down ? Color.argb(115, 255, 255, 255) : Color.argb(42, 255, 255, 255));
+            RectF r = b.r;
+            if (b.round) {
+                cv.drawOval(r, fill); cv.drawOval(r, stroke);
+            } else if (b.shape == 1 || b.shape == 2) {
+                float slant = r.height() * 0.55f;
+                path.reset();
+                if (b.shape == 1) { // angled left (LT/LB)
+                    path.moveTo(r.left + slant, r.top); path.lineTo(r.right, r.top);
+                    path.lineTo(r.right - slant * 0.4f, r.bottom); path.lineTo(r.left, r.bottom);
+                } else {            // angled right (RT/RB)
+                    path.moveTo(r.left, r.top); path.lineTo(r.right - slant, r.top);
+                    path.lineTo(r.right, r.bottom); path.lineTo(r.left + slant * 0.4f, r.bottom);
+                }
+                path.close();
+                cv.drawPath(path, fill); cv.drawPath(path, stroke);
+            } else if (b.shape == 3) { // dpad arrow pentagon, i: 12 up 13 down 14 left 15 right
+                float cx = r.centerX(), cy = r.centerY(), hw = r.width() / 2, hh = r.height() / 2;
+                path.reset();
+                if (i == 12) { path.moveTo(cx - hw, cy + hh); path.lineTo(cx - hw, cy - hh * 0.2f); path.lineTo(cx, cy - hh); path.lineTo(cx + hw, cy - hh * 0.2f); path.lineTo(cx + hw, cy + hh); }
+                else if (i == 13) { path.moveTo(cx - hw, cy - hh); path.lineTo(cx + hw, cy - hh); path.lineTo(cx + hw, cy + hh * 0.2f); path.lineTo(cx, cy + hh); path.lineTo(cx - hw, cy + hh * 0.2f); }
+                else if (i == 14) { path.moveTo(cx + hw, cy - hh); path.lineTo(cx - hw * 0.2f, cy - hh); path.lineTo(cx - hw, cy); path.lineTo(cx - hw * 0.2f, cy + hh); path.lineTo(cx + hw, cy + hh); }
+                else { path.moveTo(cx - hw, cy - hh); path.lineTo(cx + hw * 0.2f, cy - hh); path.lineTo(cx + hw, cy); path.lineTo(cx + hw * 0.2f, cy + hh); path.lineTo(cx - hw, cy + hh); }
+                path.close();
+                cv.drawPath(path, fill); cv.drawPath(path, stroke);
+            } else { // pill
+                cv.drawRoundRect(r, r.height() / 2, r.height() / 2, fill);
+                cv.drawRoundRect(r, r.height() / 2, r.height() / 2, stroke);
             }
-            if (b.round) { cv.drawOval(b.r, fill); cv.drawOval(b.r, stroke); }
-            else { cv.drawRoundRect(b.r, 14, 14, fill); cv.drawRoundRect(b.r, 14, 14, stroke); }
-            cv.drawText(b.label, b.r.centerX(), b.r.centerY() + text.getTextSize() / 3, text);
+            if (!b.label.isEmpty())
+                cv.drawText(b.label, r.centerX(), r.centerY() + text.getTextSize() / 3, text);
         }
     }
 

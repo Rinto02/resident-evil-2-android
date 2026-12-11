@@ -108,7 +108,7 @@ public class PadView extends View {
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         float u = Math.min(w, h) / 12f;
         stickR = u * 1.55f; stickCx = u * 2.3f; stickCy = h - u * 2.5f;
-        float cx = w - u * 2.5f, cy = h - u * 2.7f, b = u * 0.72f, d = u * 1.22f;
+        float cx = w - u * 2.6f, cy = h - u * 3.1f, b = u * 0.85f, d = u * 1.35f;
         btns[0].r.set(cx - b, cy + d - b, cx + b, cy + d + b);   // A bottom
         btns[1].r.set(cx + d - b, cy - b, cx + d + b, cy + b);   // B right
         btns[2].r.set(cx - d - b, cy - b, cx - d + b, cy + b);   // X left
@@ -173,11 +173,16 @@ public class PadView extends View {
         /* Buttons BEFORE stick zones: the generous stick capture radii used
          * to steal face/shoulder/LS/RS taps near the sticks (device log
          * showed only RS/RB registering at the profile dialog). */
+        int best = -2; float bestDist = Float.MAX_VALUE;
         for (int i = 0; i < btns.length; i++) {
             RectF r = new RectF(btns[i].r);
-            r.inset(-r.width() * 0.22f, -r.height() * 0.22f);
-            if (r.contains(x, y)) return i;
+            r.inset(-r.width() * 0.35f, -r.height() * 0.35f);
+            if (!r.contains(x, y)) continue;
+            float ddx = x - btns[i].r.centerX(), ddy = y - btns[i].r.centerY();
+            float dist = ddx * ddx + ddy * ddy;
+            if (dist < bestDist) { bestDist = dist; best = i; }
         }
+        if (best >= 0) return best;
         float dx = x - stickCx, dy = y - stickCy;
         if (dx * dx + dy * dy < stickR * stickR * 2.1f) return -1;
         float rdx = x - rStickCx, rdy = y - rStickCy;
@@ -190,6 +195,7 @@ public class PadView extends View {
         switch (a) {
         case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {
             int h = hit(e.getX(idx), e.getY(idx));
+            android.util.Log.d("SOTTRPad", "[input] touch hit=" + h + (h >= 0 ? " btn=" + btns[h].label : "") + " x=" + (int) e.getX(idx) + " y=" + (int) e.getY(idx));
             if (h == -3) { shown = !shown; release(); invalidate(); return true; }
             owner.put(id, h);
             if (h == -2) { rsX0 = lookX = e.getX(idx); rsY0 = lookY = e.getY(idx); rsT0 = e.getEventTime(); rsMoved = false; }

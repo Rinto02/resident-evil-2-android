@@ -53,6 +53,8 @@ jobs:
           printf '%s' "$SOTTR_KEYSTORE_BASE64" | base64 -d > work/release.keystore
           test -s work/release.keystore
           echo "Stable signing keystore restored ($(stat -c%s work/release.keystore) bytes)."
+          # Strictly increasing versionCode per CI run -> always an update.
+          echo "SOTTR_VERSION_CODE=$((1000 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
 
       - name: Build clean-room Lazy JIT APK
         env:
@@ -62,8 +64,6 @@ jobs:
           SOTTR_KEYSTORE_PASSWORD: ${{ secrets.SOTTR_KEYSTORE_PASSWORD }}
           SOTTR_KEY_ALIAS: sottrrecomp
           SOTTR_KEY_PASSWORD: ${{ secrets.SOTTR_KEY_PASSWORD }}
-          # Strictly increasing versionCode per CI run -> always an update.
-          SOTTR_VERSION_CODE: ${{ 1000 + github.run_number }}
         run: |
           chmod +x build.sh tools/build.sh tools/build_android_so.sh tools/fetch_deps.sh
           ./build.sh --lazy

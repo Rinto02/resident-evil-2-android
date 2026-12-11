@@ -1,4 +1,4 @@
-# Standalone build environment for Resident Evil 2 Android (Clean-Room Cranelift ARM64 Lazy JIT).
+# Standalone build environment for Shadow of the Tomb Raider Android (Clean-Room Cranelift ARM64 Lazy JIT).
 #   ./build.sh --lazy
 FROM debian:bookworm
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Original procedural launcher icon (rain-slicked midnight steel + crimson/ivory octagonal crest)
-for Resident Evil 2 Android across all mipmap densities. Pure Python (zero external assets).
+for Shadow of the Tomb Raider Android across all mipmap densities. Pure Python (zero external assets).
 usage: make_icon.py <res dir>"""
 import math, os, struct, sys, zlib
 

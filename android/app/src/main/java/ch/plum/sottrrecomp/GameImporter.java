@@ -1,4 +1,4 @@
-package ch.plum.re2recomp;
+package ch.plum.sottrrecomp;
 
 import android.content.ContentResolver;
 import android.content.Context;

@@ -1,6 +1,6 @@
 /*
- * modules_lazy.c - Clean-room module layout table for Resident Evil 2 Lazy JIT builds.
- * Loads re2.exe from the user's PC copy at runtime.
+ * modules_lazy.c - Clean-room module layout table for Shadow of the Tomb Raider Lazy JIT builds.
+ * Loads SOTTR.exe from the user's PC copy at runtime.
  */
 #ifdef W64_LAZY_JIT
 #include "w64_gen.h"

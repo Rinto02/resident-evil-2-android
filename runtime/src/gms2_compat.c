@@ -618,7 +618,7 @@ static const w64_export_t gms2_exports[] = {
     { "WININET.dll", "HttpSendRequestA", ret0_ },
     { "WININET.dll", "HttpEndRequestW", ret0_ },
     { "WININET.dll", "HttpQueryInfoA", ret0_ },
-    /* Media Foundation (core MFPlat COM shims live in re2_compat.c) */
+    /* Media Foundation (core MFPlat COM shims live in engine_compat.c) */
     { "MFPlat.DLL", "MFCreateSourceResolver", ret_enotimpl_ },
     { "MFPlat.DLL", "MFCreateWaveFormatExFromMFMediaType", ret_enotimpl_ },
     { "MFPlat.DLL", "MFGetStrideForBitmapInfoHeader", ret_enotimpl_ },

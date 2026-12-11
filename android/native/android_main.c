@@ -1,5 +1,5 @@
 /*
- * android_main.c - SDL3 entry on Android for Resident Evil 2 / Biohazard RE:2 (RE Engine, DX11).
+ * android_main.c - SDL3 entry on Android for Shadow of the Tomb Raider (RE Engine, DX11).
  * SDLActivity calls SDL_main on its SDLThread with <game dir> <user dir>.
  */
 #define _GNU_SOURCE
@@ -21,9 +21,9 @@ int hp_wsi_has_window(void);
 void hp_wsi_set_screen(uint32_t w, uint32_t h);
 void hp_wsi_pause(int paused, int wait_ms);
 void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
-void re2LoadCustomVulkanDriver(const char *tempDir);
-const char *re2GetVulkanDriverSummary(void);
-const char *re2GetDetectedGpu(void);
+void sottrLoadCustomVulkanDriver(const char *tempDir);
+const char *sottrGetVulkanDriverSummary(void);
+const char *sottrGetDetectedGpu(void);
 void w64_user32_set_screen(int w, int h);
 void w64_user32_post_input(uint32_t msg, uint64_t wp, uint64_t lp);
 void w64_user32_key_state(int vk, int down);
@@ -85,7 +85,7 @@ void w64_shutdown(int code)
 static void env_from_property(void)
 {
     char v[PROP_VALUE_MAX] = "";
-    __system_property_get("debug.re2recomp.env", v);
+    __system_property_get("debug.sottrrecomp.env", v);
     if (!v[0]) return;
     char *save = NULL;
     for (char *t = strtok_r(v, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
@@ -93,7 +93,7 @@ static void env_from_property(void)
         if (!eq) continue;
         *eq = 0;
         setenv(t, eq + 1, 1);
-        __android_log_print(ANDROID_LOG_INFO, "RE2Recomp", "env %s=%s", t, eq + 1);
+        __android_log_print(ANDROID_LOG_INFO, "SOTTRRecomp", "env %s=%s", t, eq + 1);
     }
 }
 
@@ -334,7 +334,7 @@ static void gamepad_event(const SDL_Event *e)
     pad_publish();
 }
 
-JNIEXPORT void JNICALL Java_ch_plum_re2recomp_Re2Activity_nativeSetPad(JNIEnv *env, jclass cls, jint buttons, jint lt, jint rt,
+JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeSetPad(JNIEnv *env, jclass cls, jint buttons, jint lt, jint rt,
                                                                        jint lx, jint ly, jint rx, jint ry)
 {
     (void)env; (void)cls;
@@ -354,7 +354,7 @@ static void *tap_thread(void *arg)
     return NULL;
 }
 
-JNIEXPORT void JNICALL Java_ch_plum_re2recomp_Re2Activity_nativeTap(JNIEnv *env, jclass cls, jfloat x, jfloat y)
+JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeTap(JNIEnv *env, jclass cls, jfloat x, jfloat y)
 {
     (void)env; (void)cls;
     int px = (int)(x * (float)(g_sw > 0 ? g_sw : 1280));
@@ -364,7 +364,7 @@ JNIEXPORT void JNICALL Java_ch_plum_re2recomp_Re2Activity_nativeTap(JNIEnv *env,
     if (pthread_create(&th, NULL, tap_thread, (void *)(uintptr_t)packed) == 0) pthread_detach(th);
 }
 
-JNIEXPORT void JNICALL Java_ch_plum_re2recomp_Re2Activity_nativeLook(JNIEnv *env, jclass cls, jfloat dx, jfloat dy)
+JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeLook(JNIEnv *env, jclass cls, jfloat dx, jfloat dy)
 {
     (void)env; (void)cls;
     int mx = (int)(dx * (float)(g_sw > 0 ? g_sw : 1280) * 1.2f);
@@ -375,7 +375,7 @@ JNIEXPORT void JNICALL Java_ch_plum_re2recomp_Re2Activity_nativeLook(JNIEnv *env
 extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out) __attribute__((weak));
 extern uint64_t hp_native_present_count(void) __attribute__((weak));
 
-JNIEXPORT jlongArray JNICALL Java_ch_plum_re2recomp_Re2Activity_nativeBootStats(JNIEnv *env, jclass cls)
+JNIEXPORT jlongArray JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeBootStats(JNIEnv *env, jclass cls)
 {
     (void)cls;
     uint64_t comp = 0, cached = 0;
@@ -387,7 +387,7 @@ JNIEXPORT jlongArray JNICALL Java_ch_plum_re2recomp_Re2Activity_nativeBootStats(
     return out;
 }
 
-JNIEXPORT void JNICALL Java_ch_plum_re2recomp_Re2Activity_nativeKey(JNIEnv *env, jclass cls, jint vk, jboolean down)
+JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeKey(JNIEnv *env, jclass cls, jint vk, jboolean down)
 {
     (void)env; (void)cls;
     if (vk) w64_user32_key((int)vk, down ? 1 : 0);
@@ -429,30 +429,30 @@ static void mkdirs(const char *path)
     mkdir(buf, 0777);
 }
 
-/* Seed re2_config.ini into <userdir>/game_overlay/ on first run or whenever the user
+/* Seed sottr_config.ini into <userdir>/game_overlay/ on first run or whenever the user
  * switches Resolution, Graphics Preset, or FPS cap in the launcher (original PC folder stays RO).
  * Uses exact RE Engine DX11 INI keys & inverted boolean indices (0 = On, 1 = Off) verified on device. */
-static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, const char *preset)
+static void seed_sottr_config(const char *userdir, int sw, int sh, int fps_cap, const char *preset)
 {
     char dir[1400], p[1500], mp[1500];
     snprintf(dir, sizeof dir, "%s/game_overlay", userdir);
     mkdirs(dir);
-    snprintf(p, sizeof p, "%s/re2_config.ini", dir);
-    snprintf(mp, sizeof mp, "%s/.cfg_re2_v8", userdir);
+    snprintf(p, sizeof p, "%s/sottr_config.ini", dir);
+    snprintf(mp, sizeof mp, "%s/.cfg_sottr_v8", userdir);
     long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
     uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
-    const char *panvk_env = getenv("RE2_PANVK");
+    const char *panvk_env = getenv("SOTTR_PANVK");
     int is_panvk = (panvk_env && panvk_env[0] == '1');
     int low_ram = (ram <= (9ull << 30)) || is_panvk;
     int is_low = (preset && strcmp(preset, "low") == 0);
     int is_high = (preset && strcmp(preset, "high") == 0);
-    const char *il_env = getenv("HP_RE2_INTERLACED");
+    const char *il_env = getenv("HP_SOTTR_INTERLACED");
     /* Use RE Engine native temporal Interlaced rendering by default on Low, and on <=8 GB / 30 FPS
      * mobile thermal profiles at Balanced/900p+ (cuts G-buffer & deferred lighting ~42% while TAA
      * reconstructs a crisp frame; >=12 GB flagships like Odin 3 stay full Progressive). */
     int auto_il = is_low || is_panvk || (low_ram && (fps_cap == 30 || sw >= 1600));
     int rmethod = (il_env && *il_env) ? (atoi(il_env) != 0 ? 1 : 0) : (auto_il ? 1 : 0);
-    const char *fsr_env = getenv("HP_RE2_FSR");
+    const char *fsr_env = getenv("HP_SOTTR_FSR");
     int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
     char want_sig[128], have_sig[128] = "";
     snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d\n",
@@ -497,9 +497,9 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
     }
     if (is_panvk && tex > 2) tex = 2; /* PanVK: cap texture pool at 0.5 GB to avoid ~2.7 GB VRAM OOM */
     if (fsr_ovr >= 0 && fsr_ovr <= 4) fsr = fsr_ovr;
-    /* Always use PCFrame_Rate=2 (Variable) in RE2 so the precision monotonic pacer in
+    /* Always use PCFrame_Rate=2 (Variable) in the game so the precision monotonic pacer in
      * hp_native_present() is the single source of truth for 30/60 FPS pacing (avoids double-limiting
-     * with RE2's FIXING30 sleeper and prevents 150-300 fps menu thermal spikes on 120 Hz MAILBOX). */
+     * with the game's FIXING30 sleeper and prevents 150-300 fps menu thermal spikes on 120 Hz MAILBOX). */
     int fr = 2;
     FILE *f = fopen(p, "wb");
     if (!f) return;
@@ -554,20 +554,20 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
     fclose(f);
     mf = fopen(mp, "wb");
     if (mf) { fputs(want_sig, mf); fclose(mf); }
-    w64_log("[android] wrote re2_config.ini (DX11 Borderless %dx%d, preset=%s, %d fps, rmethod=%d, fsr=%d, tex=%d, low_ram=%d)",
+    w64_log("[android] wrote sottr_config.ini (DX11 Borderless %dx%d, preset=%s, %d fps, rmethod=%d, fsr=%d, tex=%d, low_ram=%d)",
             sw, sh, preset ? preset : "balanced", fps_cap, rmethod, fsr, tex, low_ram);
 }
 
 __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 {
     env_from_property();
-    snprintf(w64_gamedir, sizeof w64_gamedir, "%s", argc > 1 ? argv[1] : "/sdcard/Android/data/ch.plum.re2recomp/files/game");
-    snprintf(w64_userdir, sizeof w64_userdir, "%s", argc > 2 ? argv[2] : "/sdcard/Android/data/ch.plum.re2recomp/files/user");
+    snprintf(w64_gamedir, sizeof w64_gamedir, "%s", argc > 1 ? argv[1] : "/sdcard/Android/data/ch.plum.sottrrecomp/files/game");
+    snprintf(w64_userdir, sizeof w64_userdir, "%s", argc > 2 ? argv[2] : "/sdcard/Android/data/ch.plum.sottrrecomp/files/user");
     mkdir(w64_userdir, 0777);
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
     {
-        const char *mcache_env = getenv("RE2_MESA_CACHE_DIR");
+        const char *mcache_env = getenv("SOTTR_MESA_CACHE_DIR");
         char mcache[1200];
         if (mcache_env && *mcache_env)
             snprintf(mcache, sizeof mcache, "%s", mcache_env);
@@ -607,12 +607,12 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     if (chdir(w64_gamedir)) {}
 
     /* Load selected Vulkan driver (Auto Adreno-6xx Turnip / System / Custom user .zip/.so) BEFORE DXVK init. */
-    const char *vk_tmp = getenv("RE2_VK_TEMP_DIR");
-    re2LoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
-    int is_panvk = (re2GetVulkanDriverSummary() && strcasestr(re2GetVulkanDriverSummary(), "panvk"))
-                || (re2GetDetectedGpu() && strcasestr(re2GetDetectedGpu(), "panvk"));
+    const char *vk_tmp = getenv("SOTTR_VK_TEMP_DIR");
+    sottrLoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
+    int is_panvk = (sottrGetVulkanDriverSummary() && strcasestr(sottrGetVulkanDriverSummary(), "panvk"))
+                || (sottrGetDetectedGpu() && strcasestr(sottrGetDetectedGpu(), "panvk"));
     if (is_panvk) {
-        setenv("RE2_PANVK", "1", 1);
+        setenv("SOTTR_PANVK", "1", 1);
         w64_log("[diag] PanVK detected: capping VRAM budget to 1536 MiB, low-RAM textures & 32 MiB DXVK chunks");
     }
 
@@ -652,7 +652,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { w64_log("[android] SDL_Init: %s", SDL_GetError()); return 1; }
-    g_win = SDL_CreateWindow("Resident Evil 2", 0, 0, SDL_WINDOW_FULLSCREEN);
+    g_win = SDL_CreateWindow("Shadow of the Tomb Raider", 0, 0, SDL_WINDOW_FULLSCREEN);
     if (!g_win) { w64_log("[android] SDL_CreateWindow: %s", SDL_GetError()); return 1; }
     SDL_GetWindowSizeInPixels(g_win, &g_sw, &g_sh);
     const char *rs = getenv("W64_RENDER_SIZE");
@@ -667,12 +667,12 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     char scr[32];
     snprintf(scr, sizeof scr, "%dx%d", g_sw, g_sh);
     setenv("W64_SCREEN", scr, 1);
-    seed_re2_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
+    seed_sottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
 
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
-    w64_log("[diag] GPU: %s", re2GetDetectedGpu());
-    w64_log("[diag] %s", re2GetVulkanDriverSummary());
-    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | JIT: re2jit-v4", g_sw, g_sh, preset, fps_cap);
+    w64_log("[diag] GPU: %s", sottrGetDetectedGpu());
+    w64_log("[diag] %s", sottrGetVulkanDriverSummary());
+    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | JIT: sottrjit-v4", g_sw, g_sh, preset, fps_cap);
     w64_log("[diag] Game: %s | User: %s | Saves: %s", w64_gamedir, w64_userdir,
             getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
     {
@@ -680,8 +680,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         snprintf(diagp, sizeof diagp, "%s/last_diag.txt", w64_userdir);
         FILE *df = fopen(diagp, "w");
         if (df) {
-            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | JIT: re2jit-v4\n",
-                    re2GetDetectedGpu(), re2GetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap);
+            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | JIT: sottrjit-v4\n",
+                    sottrGetDetectedGpu(), sottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap);
             fclose(df);
         }
     }

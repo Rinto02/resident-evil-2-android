@@ -1679,7 +1679,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     pub(crate) fn emit_poll_backedge(&mut self) {
-        // In native identity-memory mode (RE2 Android/Host), step_limit is UINT64_MAX and
+        // In native identity-memory mode (SOTTR Android/Host), step_limit is UINT64_MAX and
         // NT_EXIT_POLL / NT_TURN_QUANTUM are unused; skip per-loop polling overhead completely.
         if self.identity_mem {
             return;
@@ -3664,7 +3664,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     return Ok(ended);
                 }
                 // Fail-closed runtime stop with exact PC & mnemonic ID (no silent miscompilation).
-                if std::env::var_os("RE2_JIT_VERBOSE").is_some() {
+                if std::env::var_os("SOTTR_JIT_VERBOSE").is_some() {
                     let mut fmt = IntelFormatter::new();
                     let mut text = String::new();
                     fmt.format(ins, &mut text);

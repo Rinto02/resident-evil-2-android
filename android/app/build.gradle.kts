@@ -1,7 +1,7 @@
 plugins { id("com.android.application") }
 
 android {
-    namespace = "ch.plum.re2recomp"
+    namespace = "ch.plum.sottrrecomp"
     compileSdk = 35
     ndkVersion = "27.3.13750724"
     buildToolsVersion = "35.0.0"
@@ -12,7 +12,7 @@ android {
         versionCode = 19
         versionName = "0.3.9"
         ndk { abiFilters += "arm64-v8a" }
-        val isLazy = System.getenv("RE2_LAZY_JIT") != "0"
+        val isLazy = System.getenv("SOTTR_LAZY_JIT") != "0"
         buildConfigField("boolean", "LAZY_JIT", isLazy.toString())
     }
     buildFeatures { buildConfig = true }
@@ -27,13 +27,13 @@ android {
     androidResources {
         noCompress += "bin"
     }
-    val ks = System.getenv("RE2_KEYSTORE")
+    val ks = System.getenv("SOTTR_KEYSTORE")
     signingConfigs {
         if (ks != null) create("own") {
             storeFile = file(ks)
-            storePassword = System.getenv("RE2_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("RE2_KEY_ALIAS")
-            keyPassword = System.getenv("RE2_KEY_PASSWORD")
+            storePassword = System.getenv("SOTTR_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("SOTTR_KEY_ALIAS")
+            keyPassword = System.getenv("SOTTR_KEY_PASSWORD")
         }
     }
     buildTypes {

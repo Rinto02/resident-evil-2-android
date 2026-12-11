@@ -1,4 +1,4 @@
-package ch.plum.re2recomp;
+package ch.plum.sottrrecomp;
 
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -31,7 +31,7 @@ import java.io.InputStream;
  * SDL3 hosts the Vulkan surface, input and audio; libmain.so hosts the Win64 runtime,
  * Cranelift ARM64 JIT, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK Native.
  */
-public class Re2Activity extends SDLActivity {
+public class SottrActivity extends SDLActivity {
     private PadView padView;
     private String touchMode = "auto";
     private LinearLayout bootOverlay;
@@ -97,11 +97,11 @@ public class Re2Activity extends SDLActivity {
                 }
                 if (out.exists()) out.delete();
                 if (tmp.renameTo(out)) {
-                    Log.i("RE2Recomp", "Seeded bundled ARM64 AOT bundle: " + out.getName() + " (" + (out.length() >> 20) + " MiB)");
+                    Log.i("SOTTRRecomp", "Seeded bundled ARM64 AOT bundle: " + out.getName() + " (" + (out.length() >> 20) + " MiB)");
                 }
             }
         } catch (Throwable t) {
-            Log.w("RE2Recomp", "seedBundledAotCache failed: " + t);
+            Log.w("SOTTRRecomp", "seedBundledAotCache failed: " + t);
         }
     }
 
@@ -192,27 +192,27 @@ public class Re2Activity extends SDLActivity {
         /* Vulkan driver selection (Auto / Bundled Turnip / System / Custom .zip/.so) */
         File vkTmp = new File(getCacheDir(), "adrenotools");
         vkTmp.mkdirs();
-        nativeSetenv("RE2_VK_TEMP_DIR", vkTmp.getAbsolutePath());
+        nativeSetenv("SOTTR_VK_TEMP_DIR", vkTmp.getAbsolutePath());
         File mesaCache = new File(getCacheDir(), "mesa_cache");
         mesaCache.mkdirs();
-        nativeSetenv("RE2_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
+        nativeSetenv("SOTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
         String vkMode = (in != null && in.hasExtra("vk_driver")) ? in.getStringExtra("vk_driver") : null;
         if ("custom".equals(vkMode)) {
-            nativeSetenv("RE2_VK_DRIVER", "custom");
-            nativeSetenv("RE2_VK_DRIVER_DIR", in.getStringExtra("vk_dir"));
-            nativeSetenv("RE2_VK_DRIVER_LIB", in.getStringExtra("vk_lib"));
-            nativeSetenv("RE2_VK_DRIVER_NAME", in.getStringExtra("vk_name"));
+            nativeSetenv("SOTTR_VK_DRIVER", "custom");
+            nativeSetenv("SOTTR_VK_DRIVER_DIR", in.getStringExtra("vk_dir"));
+            nativeSetenv("SOTTR_VK_DRIVER_LIB", in.getStringExtra("vk_lib"));
+            nativeSetenv("SOTTR_VK_DRIVER_NAME", in.getStringExtra("vk_name"));
         } else if (vkMode != null) {
-            nativeSetenv("RE2_VK_DRIVER", vkMode);
+            nativeSetenv("SOTTR_VK_DRIVER", vkMode);
         } else {
             VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, prefs);
             if (cd != null) {
-                nativeSetenv("RE2_VK_DRIVER", "custom");
-                nativeSetenv("RE2_VK_DRIVER_DIR", cd.dirPath);
-                nativeSetenv("RE2_VK_DRIVER_LIB", cd.libName);
-                nativeSetenv("RE2_VK_DRIVER_NAME", cd.name);
+                nativeSetenv("SOTTR_VK_DRIVER", "custom");
+                nativeSetenv("SOTTR_VK_DRIVER_DIR", cd.dirPath);
+                nativeSetenv("SOTTR_VK_DRIVER_LIB", cd.libName);
+                nativeSetenv("SOTTR_VK_DRIVER_NAME", cd.name);
             } else {
-                nativeSetenv("RE2_VK_DRIVER", prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
+                nativeSetenv("SOTTR_VK_DRIVER", prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
             }
         }
 
@@ -225,7 +225,7 @@ public class Re2Activity extends SDLActivity {
             int w = Math.max(dm.widthPixels, dm.heightPixels), h = Math.min(dm.widthPixels, dm.heightPixels);
             if (w > maxW) {
                 int sw = maxW, sh = Math.round((float) h * maxW / w / 16f) * 16;
-                Log.i("RE2Recomp", "render surface " + sw + "x" + sh + " (display " + w + "x" + h + ")");
+                Log.i("SOTTRRecomp", "render surface " + sw + "x" + sh + " (display " + w + "x" + h + ")");
                 mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 mSurface.getHolder().setFixedSize(sw, sh);
                 nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);

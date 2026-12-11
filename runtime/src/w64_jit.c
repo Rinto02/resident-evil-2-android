@@ -1,6 +1,6 @@
 /*
  * w64_jit.c - Clean-room bridge between the Win64 runtime (CPU / eh64 / HLE / DXVK COM)
- * and the on-device Cranelift ARM64/x86-64 JIT backend (libre2jit.a / jit/).
+ * and the on-device Cranelift ARM64/x86-64 JIT backend (libsottrjit.a / jit/).
  *
  * Compiled when W64_LAZY_JIT=1 (zero statically lifted game code in the APK).
  */

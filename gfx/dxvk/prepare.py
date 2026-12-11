@@ -1094,7 +1094,7 @@ replace("src/dxvk/dxvk_options.cpp",
 
 # 4) Render-pass subpass-dependency & TBDR storeOp optimization
 #    - HP_DXVK_RP_OPT (default 2 on Android): omits unconditional 0->0 self-subpass dependency
-#      (RE2 emits 0 RT readback barriers) and narrows 0->EXTERNAL stages so VS of Pass N+1 overlaps FS of Pass N.
+#      (The game emits 0 RT readback barriers) and narrows 0->EXTERNAL stages so VS of Pass N+1 overlaps FS of Pass N.
 #    - VK_QCOM_render_pass_store_ops / VK_EXT_load_store_op_none (HP_DXVK_TBDR_OPT, default 1 on Android):
 #      uses VK_ATTACHMENT_STORE_OP_NONE_QCOM (1000301000) for read-only depth/stencil attachments so Adreno/Mali
 #      TBDR GPUs never flush unmodified depth/stencil tiles from GMEM back to LPDDR5X RAM.
@@ -1831,7 +1831,7 @@ replace("src/dxvk/dxvk_context.cpp",
         "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
         "      if (m_profFrame) m_profReadback++;\n")
 
-(args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-re2-android"\n')
+(args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-sottr-android"\n')
 (args.output / "PINNED_REVISION").write_text(PIN + "\n")
 (args.output / "PREPARE_SHA256").write_text(hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest() + "\n")
 print("Prepared DXVK", PIN, "->", args.output)

@@ -1284,7 +1284,7 @@ static void StringFromCLSID_(CPU *c)      /* (clsid, &str): CoTaskMemAlloc'd, li
 static void SetupDiOpenDeviceInterfaceW_(CPU *c)
 {
     /* (devInfoSet, devicePath, flags, devInfoData)
-     * The only device this runtime enumerates is re2_compat.c's fake display
+     * The only device this runtime enumerates is engine_compat.c's fake display
      * adapter (set handle 0x53455401, path \\?\DISPLAY1); open that, refuse
      * everything else. */
     if (A(0) != 0x53455401ull) { w64_set_last_error(ERROR_FILE_NOT_FOUND); RET(0); }

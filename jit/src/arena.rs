@@ -7,7 +7,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-const CACHE_SLOTS: usize = 1 << 19; // 524,288 slots (~8 MiB, holds full 314k-function RE2 AOT bundle)
+const CACHE_SLOTS: usize = 1 << 19; // 524,288 slots (~8 MiB, holds full 314k-function SOTTR AOT bundle)
 const CACHE_MASK: usize = CACHE_SLOTS - 1;
 const L1_SLOTS: usize = 1024; // 16 KiB per-thread direct-mapped L1d cache
 const L1_MASK: usize = L1_SLOTS - 1;

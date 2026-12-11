@@ -51,15 +51,15 @@ Gemessen auf echter Android-ARM64-Hardware im 3D-Tankstellen- & MIZOIL-Taschenla
 Vollständiges Verifizierungs-Log in [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md).
 
 ## Architektur & Features
-- **On-Device Cranelift ARM64 Lazy JIT (`jit/`, `re2jit-v4`):** `iced-x86`-Decoder + Cranelift-`0.138`-ARM64-Backend mit automatischem Splitting für RE-Engine-Megafunktionen (`MAX_INSNS = 4096`), voller `XMM0–XMM15`-NEON-Vektorisierung, Inline-`LOCK`/Atomics, fusionierten `CMP`/`TEST`-Sprüngen, standardmäßig aktivierter ARM64-x86-TSO-Speicherordnung (`SE64_JIT_TSO=3`), Per-Thread-L1-`CodeTable`-Cache, W^X-4-MiB-Slabs, Win64-SEH, Cross-Frame-`setjmp`/`longjmp` und persistentem Disk-Cache (inkl. automatischer Bereinigung alter Cache-Versionen).
+- **On-Device Cranelift ARM64 Lazy JIT (`jit/`, `sottrjit-v4`):** `iced-x86`-Decoder + Cranelift-`0.138`-ARM64-Backend mit automatischem Splitting für SOTTR-Megafunktionen (`MAX_INSNS = 4096`), voller `XMM0–XMM15`-NEON-Vektorisierung, Inline-`LOCK`/Atomics, fusionierten `CMP`/`TEST`-Sprüngen, standardmäßig aktivierter ARM64-x86-TSO-Speicherordnung (`SE64_JIT_TSO=3`), Per-Thread-L1-`CodeTable`-Cache, W^X-4-MiB-Slabs, Win64-SEH, Cross-Frame-`setjmp`/`longjmp` und persistentem Disk-Cache (inkl. automatischer Bereinigung alter Cache-Versionen).
 - **Direct3D 11 → Vulkan (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`):** DXVK-Native `1.9.2b` mit Mobil-TBDR-Optimierungen (`VK_ATTACHMENT_STORE_OP_NONE` für Read-Only-Depth, opakes Fullscreen-`LOAD_OP_DONT_CARE`, Subpass-Dependency-Optimierung, `NO_ROBUST`/`NO_INVPOS`, `d3d11.floatControls = False`, `d3d11.relaxedBarriers = True`, `dxgi.maxFrameLatency = 3`, monotoner `30/60-FPS`-Präzisions-Pacer, Adreno-UMA-Fallback, Mega-Compute-Guard, Zero-Copy-`ID3D11DeviceContext`-Fastpaths, `libadrenotools` mit Auto-Turnip 26 für Adreno 6xx & Legacy-Vulkan-`< 1.3`-Adreno-7xx, System-Vulkan für Adreno 7xx `>= 1.3`/8xx & Mali sowie Import eigener `.zip`/`.so`-Treiber).
-- **Win64-Runtime (`runtime/src/`):** Big.LITTLE-Performance-Core-Erkennung (`w64_reported_cpus()`), lock-free Atomic+Futex-SRW-Locks, `H_EVENT` und rekursive `CRITICAL_SECTION`, echte Per-Thread-Win32-Message-Queues (`PostThreadMessageW`), echte `re2_config.ini`-INI-Persistenz (`game_overlay/` COW mit `DirectX11`-Guard), RAM-abhängige `SetupDi`/`D3DKMT`-VRAM-Meldung (`8,00 GB` ab 12 GB / `3,00 GB` auf 8 GB), WASAPI 48 kHz Stereo-Float → SDL3 AAudio, natives XInput-Gamepad + RE2-Touch-Overlay und asynchrone Offline-Spielstände (`ISteamRemoteStorage014`) unter `Android/media/ch.plum.re2recomp/saves/`.
-- **Speicher, Presets & Lifecycle:** Automatische SD-Karten-Erkennung (`getExternalFilesDirs`) für das ~23,5 GB große `re_chunk_000.pak`, Ordner- & ZIP64-Import im zweisprachigen Launcher (EN/DE), Presets (`Niedrig / Ausgewogen / Hoch`), Skalierung (`540p / 720p / 900p / 1080p / Nativ`), isolierter `:game`-Prozess für saubere Neustarts ohne Force-Stop, 1-Tap-Diagnose-Log-Kopie sowie **Log für GitHub exportieren** via Android SAF (`ACTION_CREATE_DOCUMENT`).
+- **Win64-Runtime (`runtime/src/`):** Big.LITTLE-Performance-Core-Erkennung (`w64_reported_cpus()`), lock-free Atomic+Futex-SRW-Locks, `H_EVENT` und rekursive `CRITICAL_SECTION`, echte Per-Thread-Win32-Message-Queues (`PostThreadMessageW`), echte `sottr_config.ini`-INI-Persistenz (`game_overlay/` COW mit `DirectX11`-Guard), RAM-abhängige `SetupDi`/`D3DKMT`-VRAM-Meldung (`8,00 GB` ab 12 GB / `3,00 GB` auf 8 GB), WASAPI 48 kHz Stereo-Float → SDL3 AAudio, natives XInput-Gamepad + SOTTR-Touch-Overlay und asynchrone Offline-Spielstände (`ISteamRemoteStorage014`) unter `Android/media/ch.plum.sottrrecomp/saves/`.
+- **Speicher, Presets & Lifecycle:** Automatische SD-Karten-Erkennung (`getExternalFilesDirs`) für das ~23,5 GB große `bigfile.000.tiger`, Ordner- & ZIP64-Import im zweisprachigen Launcher (EN/DE), Presets (`Niedrig / Ausgewogen / Hoch`), Skalierung (`540p / 720p / 900p / 1080p / Nativ`), isolierter `:game`-Prozess für saubere Neustarts ohne Force-Stop, 1-Tap-Diagnose-Log-Kopie sowie **Log für GitHub exportieren** via Android SAF (`ACTION_CREATE_DOCUMENT`).
 
 ## Benötigte PC-Dateien
 Wähle in Steam den Beta-Branch **`dx11_non-rt`** (DirectX 11 ohne Raytracing) und importiere den PC-Ordner mit mindestens:
 - `SOTTR.exe` (~150,7 MB, DX11-Non-RT-Build)
-- `re_chunk_000.pak` (~23,0 GB) + ggf. `patch_*.pak` & `re2_config_default.ini`
+- `bigfile.000.tiger` (~23,0 GB) + ggf. `patch_*.pak` & `sottr_config_default.ini`
 
 ## Selbst bauen (Docker — Linux, macOS & Windows/WSL2)
 
@@ -70,15 +70,15 @@ Wähle in Steam den Beta-Branch **`dx11_non-rt`** (DirectX 11 ohne Raytracing) u
 Erzeugt eine 16-KiB-ausgerichtete, v2+v3-signierte Clean-Room-ARM64-APK (`0` geliftete Symbole) unter `out/ResidentEvil2-Android-Lazy-<version>.apk` inkl. `out/SHA256SUMS.txt`.
 
 ### Option B: Self-Build-ARM64-AOT-APK (mit automatischem Lazy-JIT-Fallback)
-Kompiliert alle `.pdata`-Funktionen deiner legal erworbenen `SOTTR.exe` (~314.000 Funktionen, per Streaming mit `< 2 GB` Host-RAM) vorab in ein ASLR-sicheres ARM64-AOT-Bundle (`re2jit-v4-aarch64-aot-c<caps>-t3-<sha16>.bin`) innerhalb deiner persönlichen APK — ohne Erststart- oder In-Game-JIT-Ruckler, während nicht vorerfasste Funktionen nahtlos auf den eingebetteten `re2jit-v4`-Lazy-JIT zurückfallen. **AOT-APKs niemals weitergeben:**
+Kompiliert alle `.pdata`-Funktionen deiner legal erworbenen `SOTTR.exe` (~314.000 Funktionen, per Streaming mit `< 2 GB` Host-RAM) vorab in ein ASLR-sicheres ARM64-AOT-Bundle (`sottrjit-v4-aarch64-aot-c<caps>-t3-<sha16>.bin`) innerhalb deiner persönlichen APK — ohne Erststart- oder In-Game-JIT-Ruckler, während nicht vorerfasste Funktionen nahtlos auf den eingebetteten `sottrjit-v4`-Lazy-JIT zurückfallen. **AOT-APKs niemals weitergeben:**
 
 ```sh
 # Portables ARMv8-A AOT (läuft auf jedem ARM64-Android-Gerät):
-./build.sh --aot "/pfad/zu/RESIDENT EVIL 2  BIOHAZARD RE2"
-# Kurzform (Ordner, ZIP oder re2.exe):
-./build.sh "/pfad/zu/RESIDENT EVIL 2  BIOHAZARD RE2"
+./build.sh --aot "/pfad/zu/Shadow of the Tomb Raider"
+# Kurzform (Ordner, ZIP oder SOTTR.exe):
+./build.sh "/pfad/zu/Shadow of the Tomb Raider"
 
 # Optional: ARMv8.1+ LSE/FP16/DotProd für moderne Snapdragon 8 Gen 1/2/3/Elite aktivieren:
-./build.sh --aot "/pfad/zu/RESIDENT EVIL 2  BIOHAZARD RE2" --caps 7
+./build.sh --aot "/pfad/zu/Shadow of the Tomb Raider" --caps 7
 ```
 Erzeugt eine 16-KiB-ausgerichtete, v2+v3-signierte persönliche APK unter `out/ResidentEvil2-Android-AOT-<version>.apk` inkl. `out/SHA256SUMS.txt`. Temporäre `assets/aot/`-Dateien werden bei Build-Ende automatisch gelöscht, sodass der Checkout 100 % Clean-Room bleibt (`python3 tools/audit_clean_tree.py`).

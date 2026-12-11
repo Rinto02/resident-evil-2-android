@@ -1,4 +1,4 @@
-package ch.plum.re2recomp;
+package ch.plum.sottrrecomp;
 
 import android.app.Activity;
 import android.content.ClipData;
@@ -38,7 +38,7 @@ import java.util.Locale;
  */
 public class Launcher extends Activity {
     private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4;
-    static final String PREFS = "re2recomp";
+    static final String PREFS = "sottrrecomp";
     static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60
@@ -263,10 +263,10 @@ public class Launcher extends Activity {
     private void appendDiagnosticHeader(StringBuilder sb) {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         sb.append("=== Shadow of the Tomb Raider Android Diagnostic Header ===\n");
-        boolean hasAot = Re2Activity.hasBundledAot(this);
+        boolean hasAot = SottrActivity.hasBundledAot(this);
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(hasAot ? ", ARM64 AOT + Lazy JIT re2jit-v4" : (BuildConfig.LAZY_JIT ? ", Lazy JIT re2jit-v4" : ", AOT")).append(")\n");
+          .append(hasAot ? ", ARM64 AOT + Lazy JIT sottrjit-v4" : (BuildConfig.LAZY_JIT ? ", Lazy JIT sottrjit-v4" : ", AOT")).append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
@@ -343,7 +343,7 @@ public class Launcher extends Activity {
         String out = sb.toString();
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("re2-runtime.log", out));
+            cm.setPrimaryClip(ClipData.newPlainText("sottr-runtime.log", out));
             if (hasLog) status.setText(getString(R.string.status_log_copied, Math.max(1, out.length() / 1024)));
             else status.setText(R.string.status_log_empty);
         }
@@ -401,7 +401,7 @@ public class Launcher extends Activity {
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("text/plain");
-        i.putExtra(Intent.EXTRA_TITLE, "re2-log-" + ts + ".txt");
+        i.putExtra(Intent.EXTRA_TITLE, "sottr-log-" + ts + ".txt");
         try {
             startActivityForResult(i, EXPORT_LOG);
         } catch (Exception e) {
@@ -433,7 +433,7 @@ public class Launcher extends Activity {
         col.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText(getString((!BuildConfig.LAZY_JIT || Re2Activity.hasBundledAot(this)) ? R.string.subtitle_aot : R.string.subtitle_lazy, BuildConfig.VERSION_NAME));
+        sub.setText(getString((!BuildConfig.LAZY_JIT || SottrActivity.hasBundledAot(this)) ? R.string.subtitle_aot : R.string.subtitle_lazy, BuildConfig.VERSION_NAME));
         sub.setTextColor(Color.rgb(182, 174, 170));
         sub.setPadding(0, 0, 0, dp(14));
         col.addView(sub);
@@ -600,7 +600,7 @@ public class Launcher extends Activity {
                 targetKind,
                 GameImporter.freeBytes(target) / 1e9,
                 target.getAbsolutePath(),
-                obb != null ? obb.getAbsolutePath() : "Android/obb/ch.plum.re2recomp",
+                obb != null ? obb.getAbsolutePath() : "Android/obb/ch.plum.sottrrecomp",
                 saveDir(this).getAbsolutePath(),
                 userDir(this).getAbsolutePath()));
 
@@ -666,7 +666,7 @@ public class Launcher extends Activity {
 
     private void startGame() {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        Intent i = new Intent(this, Re2Activity.class);
+        Intent i = new Intent(this, SottrActivity.class);
         i.putExtra("game_dir", gameDir(this).getAbsolutePath());
         i.putExtra("user_dir", userDir(this).getAbsolutePath());
         i.putExtra("save_dir", saveDir(this).getAbsolutePath());

@@ -26,7 +26,7 @@
             </intent-filter>
         </activity>
         <activity
-            android:name=".Re2Activity"
+            android:name=".SottrActivity"
             android:process=":game"
             android:exported="false"
             android:launchMode="singleTask"

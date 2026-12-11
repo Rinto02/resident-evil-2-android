@@ -1,4 +1,4 @@
-//! Clean-room `libre2jit.a` entrypoint: on-device x86-64 -> ARM64/x86-64 Cranelift JIT
+//! Clean-room `libsottrjit.a` entrypoint: on-device x86-64 -> ARM64/x86-64 Cranelift JIT
 //! for multi-module Win64 PE images (zero copyrighted game bytes).
 
 pub mod arena;

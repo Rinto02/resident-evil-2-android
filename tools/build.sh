@@ -1,7 +1,7 @@
 #!/bin/sh
-# One-shot Dual-Mode Android APK build for Resident Evil 2 / Biohazard RE:2 (arm64-v8a):
-#   tools/build.sh --lazy                                  -> out/ResidentEvil2-Android-Lazy-<ver>.apk
-#   tools/build.sh --aot <game dir | ZIP | re2.exe> [opts] -> out/ResidentEvil2-Android-AOT-<ver>.apk
+# One-shot Dual-Mode Android APK build for Shadow of the Tomb Raider (arm64-v8a):
+#   tools/build.sh --lazy                                  -> out/ShadowOfTheTombRaider-Android-Lazy-<ver>.apk
+#   tools/build.sh --aot <game dir | ZIP | SOTTR.exe> [opts] -> out/ShadowOfTheTombRaider-Android-AOT-<ver>.apk
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -14,7 +14,7 @@ while [ $# -gt 0 ]; do
     --lazy)
       MODE="lazy"; shift ;;
     --aot)
-      MODE="aot"; GAME=${2:?--aot requires a path to your RE2 folder, ZIP, or re2.exe}; shift 2 ;;
+      MODE="aot"; GAME=${2:?--aot requires a path to your SOTTR folder, ZIP, or SOTTR.exe}; shift 2 ;;
     --caps|--tso|--limit|--jobs)
       EXTRA_AOT_ARGS="$EXTRA_AOT_ARGS $1 ${2:?$1 requires a value}"; shift 2 ;;
     *)
@@ -43,17 +43,17 @@ rm -rf "$AOT_ASSETS" "$STAGE"
 echo "== 1/7 third-party sources"
 sh tools/fetch_deps.sh
 
-echo "== 2/7 build clean-room Cranelift ARM64 JIT (libre2jit.a)"
+echo "== 2/7 build clean-room Cranelift ARM64 JIT (libsottrjit.a)"
 export CARGO_HOME="${CARGO_HOME:-$ROOT/work/cargo}"
 export CC_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
 export AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-if [ ! -f jit/target/aarch64-linux-android/release/libre2jit.a ] || [ -n "$FORCE" ]; then
+if [ ! -f jit/target/aarch64-linux-android/release/libsottrjit.a ] || [ -n "$FORCE" ]; then
   (cd jit && cargo build --release --target aarch64-linux-android --lib)
 fi
 
 if [ "$MODE" = "aot" ]; then
-  echo "== 2b/7 precompile re2.exe -> aarch64-linux-android AOT bundle ($JOBS threads)"
+  echo "== 2b/7 precompile SOTTR.exe -> aarch64-linux-android AOT bundle ($JOBS threads)"
   mkdir -p "$AOT_ASSETS" "$STAGE"
   EXE_PATH=$(python3 - "$GAME" "$STAGE" <<'PYEOF'
 import os, shutil, sys, zipfile
@@ -63,24 +63,24 @@ if os.path.isdir(src):
         if os.path.relpath(root, src).count(os.sep) > 2:
             continue
         for f in files:
-            if f.lower() == "re2.exe":
+            if f.lower() == "sottr.exe":
                 print(os.path.join(root, f))
                 sys.exit(0)
-    sys.exit(f"re2.exe not found in {src}")
+    sys.exit(f"SOTTR.exe not found in {src}")
 elif os.path.isfile(src) and zipfile.is_zipfile(src):
     with zipfile.ZipFile(src) as z:
         for m in z.infolist():
-            if os.path.basename(m.filename.replace("\\", "/")).lower() == "re2.exe":
-                out = os.path.join(stage, "re2.exe")
+            if os.path.basename(m.filename.replace("\\", "/")).lower() == "sottr.exe":
+                out = os.path.join(stage, "SOTTR.exe")
                 with z.open(m) as i, open(out, "wb") as o:
                     shutil.copyfileobj(i, o)
                 print(out)
                 sys.exit(0)
-    sys.exit(f"re2.exe not found inside ZIP {src}")
+    sys.exit(f"SOTTR.exe not found inside ZIP {src}")
 elif os.path.isfile(src):
     print(src)
 else:
-    sys.exit(f"{src}: expected a game folder, ZIP archive, or re2.exe")
+    sys.exit(f"{src}: expected a game folder, ZIP archive, or SOTTR.exe")
 PYEOF
   )
   (cd jit && cargo build --release --bin aot_compile)
@@ -112,31 +112,31 @@ if [ ! -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png ] || [ ! -f do
 fi
 
 echo "== 7/7 build, 16-KiB zipalign & v2+v3 sign APK (no v4 .idsig)"
-if [ -z "$RE2_KEYSTORE" ]; then
+if [ -z "$SOTTR_KEYSTORE" ]; then
   KS="$ROOT/work/release.keystore"
   mkdir -p "$ROOT/work"
   if [ ! -f "$KS" ]; then
     keytool -genkeypair -v -keystore "$KS" -storepass android -keypass android \
-      -alias re2recomp -keyalg RSA -keysize 2048 -validity 10000 \
-      -dname "CN=RE2RecompAndroid, O=LocalBuild" >/dev/null 2>&1
+      -alias sottrrecomp -keyalg RSA -keysize 2048 -validity 10000 \
+      -dname "CN=SOTTRRecompAndroid, O=LocalBuild" >/dev/null 2>&1
   fi
-  export RE2_KEYSTORE="$KS" RE2_KEYSTORE_PASSWORD=android RE2_KEY_ALIAS=re2recomp RE2_KEY_PASSWORD=android
+  export SOTTR_KEYSTORE="$KS" SOTTR_KEYSTORE_PASSWORD=android SOTTR_KEY_ALIAS=sottrrecomp SOTTR_KEY_PASSWORD=android
 fi
-export RE2_LAZY_JIT=1
+export SOTTR_LAZY_JIT=1
 echo "sdk.dir=$SDK" > android/local.properties
 (cd android && sh ./gradlew -q --no-daemon assembleRelease)
 VER=$(grep -o 'versionName = "[^"]*"' android/app/build.gradle.kts | cut -d'"' -f2)
 mkdir -p out
 RAW="android/app/build/outputs/apk/release/app-release.apk"
-ALIGNED="$ROOT/work/re2-aligned.apk"
+ALIGNED="$ROOT/work/sottr-aligned.apk"
 if [ "$MODE" = "aot" ]; then
-  OUT="out/ResidentEvil2-Android-AOT-$VER.apk"
+  OUT="out/ShadowOfTheTombRaider-Android-AOT-$VER.apk"
 else
-  OUT="out/ResidentEvil2-Android-Lazy-$VER.apk"
+  OUT="out/ShadowOfTheTombRaider-Android-Lazy-$VER.apk"
 fi
 "$BT/zipalign" -f -P 16 4 "$RAW" "$ALIGNED"
-"$BT/apksigner" sign --ks "$RE2_KEYSTORE" --ks-pass "pass:$RE2_KEYSTORE_PASSWORD" \
-  --ks-key-alias "$RE2_KEY_ALIAS" --key-pass "pass:$RE2_KEY_PASSWORD" \
+"$BT/apksigner" sign --ks "$SOTTR_KEYSTORE" --ks-pass "pass:$SOTTR_KEYSTORE_PASSWORD" \
+  --ks-key-alias "$SOTTR_KEY_ALIAS" --key-pass "pass:$SOTTR_KEY_PASSWORD" \
   --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
   --out "$OUT" "$ALIGNED"
 rm -f "$OUT.idsig" "$ALIGNED"

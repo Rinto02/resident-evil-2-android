@@ -46,7 +46,7 @@ jobs:
         with:
           name: shadow-of-the-tomb-raider-android-lazy-apk
           path: |
-            out/ResidentEvil2-Android-Lazy-*.apk
+            out/ShadowOfTheTombRaider-Android-Lazy-*.apk
             out/SHA256SUMS.txt
           retention-days: 30
 
@@ -56,8 +56,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.inputs.release_tag || 'v0.1.0-lazy' }}"
-          APK=$(ls out/ResidentEvil2-Android-Lazy-*.apk | head -n 1)
-          NOTES="Clean-room **Lazy JIT Edition** (zero copyrighted game files, no PC build required). Install on ARM64 Android, import your legally owned **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack (internal storage or removable SD card), and play — x86-64 code from \`re2.exe\` compiles on-device via Cranelift ARM64 JIT into a persistent cache."
+          APK=$(ls out/ShadowOfTheTombRaider-Android-Lazy-*.apk | head -n 1)
+          NOTES="Clean-room **Lazy JIT Edition** (zero copyrighted game files, no PC build required). Install on ARM64 Android, import your legally owned **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack (internal storage or removable SD card), and play — x86-64 code from \`SOTTR.exe\` compiles on-device via Cranelift ARM64 JIT into a persistent cache."
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists — refusing to clobber canonically signed release APK with ephemeral CI key."
             exit 0

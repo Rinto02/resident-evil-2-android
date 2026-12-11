@@ -1,7 +1,7 @@
 /*
- * main.c - Linux debug host: maps re2.exe from the game directory and runs it via Cranelift Lazy JIT.
+ * main.c - Linux debug host: maps SOTTR.exe from the game directory and runs it via Cranelift Lazy JIT.
  *
- * usage: re2-lazy <game dir with re2.exe> [user dir]
+ * usage: sottr-lazy <game dir with SOTTR.exe> [user dir]
  * env:   W64_TRACE=1|2|3, W64_LOGFILE, W64_ARGS, W64_ENV, W64_TIMEOUT (s), W64_HARD_IMPORTS=1
  */
 #define _GNU_SOURCE
@@ -84,7 +84,7 @@ int main(int argc, char **argv)
     }
     realpath(argv[1], w64_gamedir);
     if (argc > 2) { mkdir(argv[2], 0777); realpath(argv[2], w64_userdir); }
-    else { snprintf(w64_userdir, sizeof w64_userdir, "%s/.re2user", getenv("HOME") ? getenv("HOME") : "/tmp"); mkdir(w64_userdir, 0777); }
+    else { snprintf(w64_userdir, sizeof w64_userdir, "%s/.sottruser", getenv("HOME") ? getenv("HOME") : "/tmp"); mkdir(w64_userdir, 0777); }
     if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
     { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
     if (chdir(w64_gamedir)) {}

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Linux x86-64 Lazy JIT host build for Resident Evil 2.
+# Linux x86-64 Lazy JIT host build for Shadow of the Tomb Raider.
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-if [ ! -f jit/target/x86_64-unknown-linux-gnu/release/libre2jit.a ] || [ -n "$FORCE_JIT" ]; then
+if [ ! -f jit/target/x86_64-unknown-linux-gnu/release/libsottrjit.a ] || [ -n "$FORCE_JIT" ]; then
   echo "== building Rust Cranelift JIT (x86_64-unknown-linux-gnu)"
   (cd jit && cargo build --release --target x86_64-unknown-linux-gnu)
 fi
@@ -30,8 +30,8 @@ if [ ! -f "$o" ] || [ gfx/hp_d3d11.cpp -nt "$o" ]; then
   clang++ -std=c++17 -O1 -g -w $DX -c gfx/hp_d3d11.cpp -o "$o"
 fi
 
-clang++ -o build/host-lazy/re2-lazy build/host-lazy/rt/*.o \
-  jit/target/x86_64-unknown-linux-gnu/release/libre2jit.a \
+clang++ -o build/host-lazy/sottr-lazy build/host-lazy/rt/*.o \
+  jit/target/x86_64-unknown-linux-gnu/release/libsottrjit.a \
   build/dxvk-host/libhp_dxvk.a \
   -lvulkan -lX11 -lpthread -ldl -lm
-ls -lh build/host-lazy/re2-lazy
+ls -lh build/host-lazy/sottr-lazy

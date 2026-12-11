@@ -265,7 +265,7 @@ static const w64_export_t sottr_compat_exports[] = {
     R("libxess.dll", "xessGetVersion", ret_one_),
     /* tobii_gameintegration_x64.dll (1): eye tracking unavailable */
     R("tobii_gameintegration_x64.dll", "GetApi", ret_null_),
-    /* amd_ags_x64.dll: the one AGS entry RE2 compat does not register */
+    /* amd_ags_x64.dll: the one AGS entry engine compat does not register */
     R("amd_ags_x64.dll", "agsDriverExtensionsDX11_SetMaxAsyncCompileThreadCount", ret_one_),
     R("D3DCOMPILER_43.dll", "D3DGetInputSignatureBlob", d3dcompiler_fail_),
     R("UxTheme.dll", "EnableThemeDialogTexture", ret_zero_),

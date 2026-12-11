@@ -1,12 +1,12 @@
 [package]
-name = "re2-jit"
+name = "sottr-jit"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "Clean-room on-device x86-64 to ARM64/x86-64 JIT backend for Resident Evil 2 (iced-x86 + Cranelift)"
+description = "Clean-room on-device x86-64 to ARM64/x86-64 JIT backend for Shadow of the Tomb Raider (iced-x86 + Cranelift)"
 
 [lib]
-name = "re2jit"
+name = "sottrjit"
 crate-type = ["staticlib", "rlib"]
 
 [[bin]]

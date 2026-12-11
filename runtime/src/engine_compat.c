@@ -1,5 +1,5 @@
 /*
- * re2_compat.c - Resident Evil 2 (RE Engine, Win64) compatibility exports:
+ * engine_compat.c - Shadow of the Tomb Raider (RE Engine, Win64) compatibility exports:
  *   - CONCRT140.dll _Concurrent_queue_base_v4 (ABI-exact vtable callbacks)
  *   - amd_ags_x64.dll (clean non-AMD fallback to standard D3D11)
  *   - SETUPAPI.dll / HID.DLL / D3DKMT* / IMM32 / WINHTTP / CRYPT32 / MFPlat / MFReadWrite
@@ -400,7 +400,7 @@ static void k32_WriteProcessMemory_(CPU *c)
 static void k32_FatalAppExitW_(CPU *c)
 {
     char *msg = A(1) ? w16_to_utf8(AW(1), -1) : NULL;
-    w64_log("[re2] FatalAppExitW: %s", msg ? msg : "");
+    w64_log("[sottr] FatalAppExitW: %s", msg ? msg : "");
     free(msg);
     w64_shutdown(1);
 }
@@ -935,9 +935,9 @@ static const uint8_t kGuidDisplayArrival[16] = {
     0x80, 0x51, 0xa0, 0x1c, 0x99, 0xa6, 0x0a, 0x45,
     0x9a, 0x0c, 0xde, 0x4f, 0xbe, 0x3d, 0xdd, 0x89
 };
-static uint64_t re2_vram_budget_bytes(void)
+static uint64_t engine_vram_budget_bytes(void)
 {
-    const char *panvk = getenv("RE2_PANVK");
+    const char *panvk = getenv("SOTTR_PANVK");
     if (panvk && panvk[0] == '1') {
         /* PanVK on Mali currently hits an mmap/VRAM ceiling near ~2.7 GiB; stay safely below it. */
         return 1536ull << 20;
@@ -1055,7 +1055,7 @@ static void d3dkmt_QueryStatistics_(CPU *c)
     }
     if (type == 3) {
         /* D3DKMT_QUERYSTATISTICS_SEGMENT: +0x18 CommitLimit (u64), +0x40 Aperture (u32, 0 = dedicated VRAM) */
-        uint64_t vram = re2_vram_budget_bytes();
+        uint64_t vram = engine_vram_budget_bytes();
         wr64(p + 0x18, vram);
         wr64(p + 0x20, 0); /* BytesCommitted */
         wr64(p + 0x28, 0); /* BytesResident */
@@ -1071,7 +1071,7 @@ static void d3dkmt_QueryStatistics_(CPU *c)
     RET(0);
 }
 
-static const w64_export_t re2_compat_exports[] = {
+static const w64_export_t engine_compat_exports[] = {
     /* CONCRT140.dll */
     R("CONCRT140.dll", "??0_Concurrent_queue_base_v4@details@Concurrency@@IEAA@_K@Z", concrt_cq_ctor_),
     R("CONCRT140.dll", "??1_Concurrent_queue_base_v4@details@Concurrency@@MEAA@XZ", concrt_cq_dtor_),
@@ -1231,4 +1231,4 @@ static const w64_export_t re2_compat_exports[] = {
     { NULL, NULL, NULL }
 };
 
-__attribute__((constructor(104))) static void re2_compat_init(void) { w64_register(re2_compat_exports); }
+__attribute__((constructor(104))) static void engine_compat_init(void) { w64_register(engine_compat_exports); }

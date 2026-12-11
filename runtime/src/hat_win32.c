@@ -19,6 +19,36 @@ static void ret1_(CPU *c) { RET(1); }
 static void retv_(CPU *c) { RETV(); }
 static void ret_fail_(CPU *c) { RET(0x80004005u); }
 
+/* GetObjectW/A(h, cb, buf): SOTTR's launcher reads its background bitmap with
+ * GetObjectW(hbmp, sizeof(BITMAP)=32, &bmp) and treats a 0 return as "Could
+ * not load background image", which fails launcher creation (return 3), fails
+ * NxApp Init, and exits cleanly. GDI objects here are fake handles with no
+ * surface, so report a plausible 32bpp bitmap; the caller only uses
+ * bmWidth/bmHeight for aspect scaling. Returns bytes written (0 = failure),
+ * or the required size when buf is NULL. */
+static void GetObject_(CPU *c)
+{
+    int cb = AI(1);
+    if (!A(0)) RET(0);
+    if (!A(2)) RET(32);
+    if (cb < 32) RET(0);
+    uint8_t *b = AP(2);
+    memset(b, 0, 32);
+    int32_t w = 1280, h = 720;
+    const char *s = getenv("W64_SCREEN");
+    if (s) sscanf(s, "%dx%d", &w, &h);
+    if (w <= 0) w = 1280;
+    if (h <= 0) h = 720;
+    memcpy(b + 4, &w, 4);                 /* bmWidth */
+    memcpy(b + 8, &h, 4);                 /* bmHeight */
+    int32_t wb = w * 4;
+    memcpy(b + 12, &wb, 4);               /* bmWidthBytes */
+    uint16_t planes = 1, bpp = 32;
+    memcpy(b + 16, &planes, 2);           /* bmPlanes */
+    memcpy(b + 18, &bpp, 2);              /* bmBitsPixel */
+    RET(32);
+}
+
 /* ---- KERNEL32 ---- */
 static void lstrlenA_(CPU *c) { RET(A(0) ? strlen(AS(0)) : 0); }
 static void lstrlenW_(CPU *c) { RET(A(0) ? w16len(AW(0)) : 0); }
@@ -253,7 +283,8 @@ static const w64_export_t hat_win32_exports[] = {
     { "GDI32.dll", "SetBkMode", ret1_ },
     { "GDI32.dll", "SetTextColor", ret0_ },
     { "GDI32.dll", "SetBkColor", ret0_ },
-    { "GDI32.dll", "GetObjectW", ret0_ },
+    { "GDI32.dll", "GetObjectW", GetObject_ },
+    { "GDI32.dll", "GetObjectA", GetObject_ },
     { "GDI32.dll", "TextOutW", ret1_ },
     { "GDI32.dll", "CreateCompatibleBitmap", gdi_handle_ },
     { "GDI32.dll", "CreateCompatibleDC", gdi_handle_ },

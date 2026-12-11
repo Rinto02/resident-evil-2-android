@@ -137,6 +137,7 @@ static void hide_window(CPU *c, wnd_t *w)
 }
 /* CreateWindowExW/A(exstyle, class, name, style, x, y, w, h, parent, menu, inst, param) */
 void w64_user32_script_start(void);
+static void q_post(uint64_t hwnd, uint32_t msg, uint64_t wp, uint64_t lp);
 static void create_window(CPU *c, int wide)
 {
     w64_user32_script_start();
@@ -187,6 +188,16 @@ static void create_window(CPU *c, int wide)
     if (style & 0x10000000 /* WS_VISIBLE */) {
         if (!parent) activate_window(c, wn);
         else { wn->visible = 1; call_proc(c, wn, 0x0018 /* WM_SHOWWINDOW */, 1, 0); send_size(c, wn); }
+    }
+    /* SOTTR's NxApp launcher (class TR11NxApp) is a GDI window this runtime
+     * cannot draw, and its message loop only exits when the selected item is
+     * activated (Enter) or the window is closed (state 3 = Init failure).
+     * -nolauncher does not skip it. Auto-press Enter so the default item
+     * (Play) activates and boot proceeds to renderer creation. */
+    if (cls && !strcasecmp(cls->name, "TR11NxApp")) {
+        w64_log("[user32] TR11NxApp launcher window: auto Enter (Play)");
+        q_post(hwnd, 0x0100 /* WM_KEYDOWN */, 0x0D /* VK_RETURN */, 0);
+        q_post(hwnd, 0x0101 /* WM_KEYUP */, 0x0D, 0);
     }
     RET(hwnd);
 }

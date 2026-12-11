@@ -123,6 +123,7 @@ public class SottrActivity extends SDLActivity {
     static native void nativeKey(int vk, boolean down);
     static native long[] nativeBootStats();
     static native long[] nativeHudStats();
+    static native String nativeHudBadge();
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);

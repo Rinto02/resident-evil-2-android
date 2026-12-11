@@ -487,6 +487,32 @@ JNIEXPORT jlongArray JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeHudSta
     return out;
 }
 
+
+/* HUD badge: actual running Vulkan driver name, derived from the loader summary
+ * (custom driver name as imported, bundled Turnip, or system driver). */
+JNIEXPORT jstring JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeHudBadge(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    const char *sum = sottrGetVulkanDriverSummary();
+    char badge[64] = "VULKAN";
+    if (sum) {
+        const char *custom = strstr(sum, "Custom '");
+        if (custom) {
+            const char *start = custom + 8;
+            const char *end = strchr(start, '\'');
+            size_t n = end ? (size_t)(end - start) : strlen(start);
+            if (n >= sizeof(badge)) n = sizeof(badge) - 1;
+            memcpy(badge, start, n);
+            badge[n] = '\0';
+        } else if (strstr(sum, "Mesa Turnip")) {
+            snprintf(badge, sizeof(badge), "TURNIP");
+        } else if (strstr(sum, "System")) {
+            snprintf(badge, sizeof(badge), "SYSTEM VK");
+        }
+    }
+    return (*env)->NewStringUTF(env, badge);
+}
+
 JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeKey(JNIEnv *env, jclass cls, jint vk, jboolean down)
 {
     (void)env; (void)cls;

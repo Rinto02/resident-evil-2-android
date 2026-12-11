@@ -21,7 +21,7 @@ import java.io.FileReader;
 import java.util.Locale;
 
 /**
- * GameHub-style slim performance bar: dark blue strip, NATIVE ARM64 badge, FPS,
+ * GameHub-style slim performance bar: dark blue strip, actual-driver badge, FPS,
  * segmented CPU / GPU / RAM bars with %, CPU temp + battery temp.
  * Default on. Tap toggles full/compact (badge+FPS), long-press hides.
  * FPS turns red at 0 when no frame presented for >1s (hang visible).
@@ -38,6 +38,7 @@ public class HudView extends View {
     private boolean hung = true;
     private int cpuPct = -1, gpuPct = -1, ramPct = -1;
     private float cpuTemp = -1, battTemp = -1;
+    private String badge = "VULKAN";
 
     private long lastPresents = -1, lastPollMs = 0, lastCpuTicks = -1;
     private String gpuPath = null;
@@ -80,7 +81,7 @@ public class HudView extends View {
     @Override protected void onMeasure(int wSpec, int hSpec) {
         int w = MeasureSpec.getSize(wSpec);
         
-        setMeasuredDimension(compact ? (int) dp(210) : Math.min(w, (int) dp(760)), (int) dp(28));
+        setMeasuredDimension(compact ? (int) dp(210) : Math.min(w, (int) dp(830)), (int) dp(28));
     }
 
     private void update() {
@@ -103,6 +104,14 @@ public class HudView extends View {
         updateCpu(now);
         gpuPct = nativeGpu >= 0 ? nativeGpu : readGpuSysfs();
         ramPct = readRamPct();
+        try {
+            String b = SottrActivity.nativeHudBadge();
+            if (b != null && !b.isEmpty()) {
+                b = b.toUpperCase(Locale.US);
+                if (b.length() > 24) b = b.substring(0, 24);
+                if (!b.equals(badge)) { badge = b; requestLayout(); }
+            }
+        } catch (Throwable ignored) { }
         cpuTemp = readCpuTemp();
         battTemp = readBattTemp();
         lastPresents = presents;
@@ -135,13 +144,15 @@ public class HudView extends View {
         // DXVK badge
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.rgb(140, 220, 252));
-        float badgeW = dp(82), badgeH = dp(17);
+        paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        paint.setTextSize(dp(9));
+        float badgeW = paint.measureText(badge) + dp(14), badgeH = dp(17);
         c.drawRect(x, mid - badgeH / 2, x + badgeW, mid + badgeH / 2, paint);
         paint.setColor(Color.rgb(8, 30, 48));
         paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         paint.setTextSize(dp(9));
         paint.setTextAlign(Paint.Align.CENTER);
-        c.drawText("NATIVE ARM64", x + badgeW / 2, mid + dp(3.5f), paint);
+        c.drawText(badge, x + badgeW / 2, mid + dp(3.5f), paint);
         x += badgeW + dp(9);
 
         // Big FPS

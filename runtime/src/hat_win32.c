@@ -24,7 +24,7 @@ static void lstrlenA_(CPU *c) { RET(A(0) ? strlen(AS(0)) : 0); }
 static void lstrlenW_(CPU *c) { RET(A(0) ? w16len(AW(0)) : 0); }
 static void SetCriticalSectionSpinCount_(CPU *c) { RET(0); }
 static void SetThreadIdealProcessor_(CPU *c) { RET(0); }
-static void PulseEvent_(CPU *c) { RET(1); }
+static void PulseEvent_(CPU *c) { RET(w64_pulse_event(A(0))); }   /* real pulse: k32_sync.c */
 static void OpenEventW_(CPU *c) { w64_set_last_error(2); RET(0); }
 static void OpenProcess_(CPU *c) { RET(0); }
 static void SetCurrentDirectoryW_(CPU *c)

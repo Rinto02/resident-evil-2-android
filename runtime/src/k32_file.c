@@ -323,17 +323,22 @@ static void CreateFileA_(CPU *c)
 }
 
 /* Overlapped I/O here completes synchronously, but completion must still
- * signal OVERLAPPED.hEvent: SOTTR's async file thread waits INFINITE on
- * that event before GetOverlappedResult, so an unsignaled event hangs
- * boot in the DLC/bigfile scan. Low bit of hEvent suppresses signaling
- * (completion-port convention). */
-static void ov_complete(uint64_t ov, ssize_t n)
+ * be delivered every way Windows delivers it: signal OVERLAPPED.hEvent
+ * (SOTTR's async file thread waits INFINITE on that event before
+ * GetOverlappedResult, so an unsignaled event hangs boot in the
+ * DLC/bigfile scan) AND post a completion packet to the I/O completion
+ * port the handle was associated with via CreateIoCompletionPort, under
+ * the association key - a thread blocked in GetQueuedCompletionStatus(Ex)
+ * is otherwise never woken for file I/O. Low bit of hEvent suppresses
+ * event signaling (completion-port convention). */
+static void ov_complete(uint64_t h, uint64_t ov, ssize_t n)
 {
     if (!ov) return;
     wr64(ov, n < 0 ? 0xC0000001ull /* STATUS_UNSUCCESSFUL */ : 0);
     wr64(ov + 8, n < 0 ? 0 : (uint64_t)n);
     uint64_t ev = rd64(ov + 24);
     if (ev && !(ev & 1)) w64_signal_event(ev);
+    w64_iocp_post_for_handle(h, n < 0 ? 0 : (uint32_t)n, ov);
 }
 static void ReadFile_(CPU *c)
 {
@@ -347,7 +352,7 @@ static void ReadFile_(CPU *c)
     } else {
         n = read(o->fd, AP(1), AU(2));
     }
-    ov_complete(ov, n);
+    ov_complete(A(0), ov, n);
     { static int io_logged;   /* capped: short/EOF reads around boot scan */
       if (n < (ssize_t)AU(2) && io_logged < 50) { io_logged++;
         w64_log("[io] ReadFile h=%#llx req %u -> %zd ov=%#llx from %#llx",
@@ -355,7 +360,11 @@ static void ReadFile_(CPU *c)
                 (unsigned long long)rd64(c->rsp)); } }
     if (n < 0) { w64_set_last_error(errno_to_win(errno)); if (A(3)) wr32(A(3), 0); RET(0); }
     if (A(3)) wr32(A(3), (uint32_t)n);
-    if (ov && n == 0 && AU(2)) { w64_set_last_error(38 /* ERROR_HANDLE_EOF */); RET(0); }
+    if (ov && n == 0 && AU(2)) {
+        wr64(ov, 0xC0000011ull);          /* STATUS_END_OF_FILE, for GetOverlappedResult */
+        w64_set_last_error(38 /* ERROR_HANDLE_EOF */);
+        RET(0);
+    }
     RET(1);
 }
 /* W64_LOGTRAP="text": when the game writes a line containing it (its log file), the guest call
@@ -395,7 +404,7 @@ static void WriteFile_(CPU *c)
     } else {
         n = write(o->fd, AP(1), AU(2));
     }
-    ov_complete(ov, n);
+    ov_complete(A(0), ov, n);
     if (n < 0) { w64_set_last_error(errno_to_win(errno)); RET(0); }
     if (A(3)) wr32(A(3), (uint32_t)n);
     RET(1);
@@ -859,14 +868,56 @@ static void RtlNtStatusToDosError_(CPU *c)
 }
 
 /* ------------------------------------------------------------------ CloseHandle */
+/* Duplicated file/mapping handles share one object (DuplicateHandle in
+ * k32_sync.c): refcount those objects here so closing one handle does not
+ * close the fd / free the object out from under the other. Entries exist
+ * only for objects that have been duplicated; refs counts live handles. */
+typedef struct { void *obj; int refs; } dupref_t;
+static dupref_t *g_duprefs;
+static int g_nduprefs, g_capduprefs;
+static pthread_mutex_t g_dupref_mu = PTHREAD_MUTEX_INITIALIZER;
+void w64_dup_obj_ref(void *obj)
+{
+    pthread_mutex_lock(&g_dupref_mu);
+    for (int i = 0; i < g_nduprefs; i++)
+        if (g_duprefs[i].obj == obj) { g_duprefs[i].refs++; pthread_mutex_unlock(&g_dupref_mu); return; }
+    if (g_nduprefs == g_capduprefs) {
+        g_capduprefs = g_capduprefs ? g_capduprefs * 2 : 32;
+        g_duprefs = realloc(g_duprefs, sizeof *g_duprefs * (size_t)g_capduprefs);
+    }
+    g_duprefs[g_nduprefs].obj = obj;
+    g_duprefs[g_nduprefs].refs = 2;       /* original + the new duplicate */
+    g_nduprefs++;
+    pthread_mutex_unlock(&g_dupref_mu);
+}
+int w64_release_obj_ref(void *obj)
+{
+    int last = 1;
+    pthread_mutex_lock(&g_dupref_mu);
+    for (int i = 0; i < g_nduprefs; i++)
+        if (g_duprefs[i].obj == obj) {
+            if (--g_duprefs[i].refs > 0) last = 0;         /* other handles still reference it */
+            else g_duprefs[i] = g_duprefs[--g_nduprefs];
+            break;
+        }
+    pthread_mutex_unlock(&g_dupref_mu);
+    return last;
+}
 int w64_close_waitable(uint64_t h);
 static void CloseHandle_(CPU *c)
 {
     uint64_t h = A(0);
+    /* Handle values are recycled (first free slot), so a stale IOCP
+     * association must not survive into the next object with this value. */
+    w64_iocp_forget_handle(h);
     fobj_t *o = w64_handle_get(h, H_FILE);
-    if (o) { if (o->dirp) closedir(o->dirp); close(o->fd); free(o); w64_handle_close(h); RET(1); }
+    if (o) {
+        if (w64_release_obj_ref(o)) { if (o->dirp) closedir(o->dirp); close(o->fd); free(o); }
+        w64_handle_close(h);
+        RET(1);
+    }
     mapobj_t *m = w64_handle_get(h, H_MAPPING);
-    if (m) { free(m); w64_handle_close(h); RET(1); }
+    if (m) { if (w64_release_obj_ref(m)) free(m); w64_handle_close(h); RET(1); }
     if (w64_close_waitable(h)) RET(1);
     if (w64_handle_type(h) != H_FREE) { w64_handle_close(h); RET(1); }
     RET(1);
@@ -1019,7 +1070,57 @@ static void LockFileEx_(CPU *c) { RET(1); }
 static void UnlockFileEx_(CPU *c) { RET(1); }
 static void AreFileApisANSI_(CPU *c) { RET(1); }
 static void DeviceIoControl_(CPU *c) { w64_set_last_error(1); RET(0); }
-static void GetOverlappedResult_(CPU *c) { if (A(2)) wr32(A(2), (uint32_t)rd64(A(1) + 8)); RET(1); }
+/* GetOverlappedResult(h, ov, &bytes, wait): report what actually happened
+ * instead of unconditional success. Internal holds the NTSTATUS our
+ * synchronous completion wrote (0 = success, STATUS_PENDING = still in
+ * flight, anything else = the failure). Pending + wait=FALSE is
+ * ERROR_IO_INCOMPLETE; pending + wait=TRUE waits for completion (on
+ * hEvent when there is one) and then reports the final status. */
+static void GetOverlappedResult_(CPU *c)
+{
+    uint64_t ov = A(1);
+    if (!ov) { w64_set_last_error(87 /* ERROR_INVALID_PARAMETER */); RET(0); }
+    for (;;) {
+        uint64_t status = rd64(ov);
+        if (status != 0x103 /* STATUS_PENDING */) {
+            if (A(2)) wr32(A(2), (uint32_t)rd64(ov + 8));
+            if (status == 0) RET(1);
+            uint32_t err;
+            switch ((uint32_t)status) {
+            case 0xC0000011u: err = 38; break;    /* STATUS_END_OF_FILE -> ERROR_HANDLE_EOF */
+            case 0xC0000120u: err = 995; break;   /* STATUS_CANCELLED -> ERROR_OPERATION_ABORTED */
+            case 0xC0000008u: err = ERROR_INVALID_HANDLE; break;
+            case 0xC0000022u: err = ERROR_ACCESS_DENIED; break;
+            default:          err = 31; break;    /* ERROR_GEN_FAILURE */
+            }
+            w64_set_last_error(err);
+            RET(0);
+        }
+        if (!AI(3)) {                             /* wait = FALSE */
+            if (A(2)) wr32(A(2), 0);
+            w64_set_last_error(996 /* ERROR_IO_INCOMPLETE */);
+            RET(0);
+        }
+        uint64_t ev = rd64(ov + 24);
+        if (ev && !(ev & 1)) {
+            uint64_t h = ev;
+            w64_wait_objs(1, &h, 0, 0xFFFFFFFFu);
+            /* The event may have been signaled for an earlier operation on
+             * this OVERLAPPED; only trust the status field, so loop and
+             * recheck rather than reporting success blindly. If it is
+             * still pending the event is already consumed/signaled, so
+             * fall through to polling to avoid a busy spin on it. */
+            if (rd64(ov) == 0x103) usleep(1000);
+        } else {
+            usleep(1000);                         /* no event to wait on: poll the status */
+        }
+    }
+}
+/* All overlapped I/O in this runtime completes synchronously before the
+ * initiating call returns, so there is never anything pending to cancel:
+ * CancelIo/CancelIoEx succeed trivially. (CancelIoEx itself is registered
+ * in gms2_compat.c, whose earlier constructor priority beats the Fail0
+ * stub in win_more.c; registering it here would never be reached.) */
 static void CancelIo_(CPU *c) { RET(1); }
 
 /* CopyFileW(src, dst, failIfExists) -> CopyFileExW semantics */

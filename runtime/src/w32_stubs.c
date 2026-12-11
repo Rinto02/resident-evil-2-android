@@ -26,11 +26,20 @@ static void quiet0(CPU *c)
     RET(0);
 }
 
+/* Affirmative answer for the button set asked for (mirrors user32.c): IDOK to an
+ * MB_YESNO box, or 0, sends callers down their cancel/error path. */
 static void MessageBoxA_(CPU *c)
 {
     w64_log("[msgbox] %s: %s", A(2) ? AS(2) : "", A(1) ? AS(1) : "");
-    RET(1);   /* IDOK */
+    switch (AU(3) & 0xF) {
+    case 0x4: case 0x3: RET(6);    /* MB_YESNO / MB_YESNOCANCEL -> IDYES */
+    case 0x5: RET(4);              /* MB_RETRYCANCEL -> IDRETRY */
+    case 0x2: RET(5);              /* MB_ABORTRETRYIGNORE -> IDIGNORE */
+    case 0x6: RET(11);             /* MB_CANCELTRYCONTINUE -> IDCONTINUE */
+    default: RET(1);               /* MB_OK / MB_OKCANCEL -> IDOK */
+    }
 }
+static void MessageBoxExA_(CPU *c) { MessageBoxA_(c); }   /* + wLanguageId, ignored */
 static void SHGetFolderPathW_(CPU *c)
 {
     int csidl = AI(1) & 0xFF;
@@ -95,7 +104,7 @@ static void CoInitializeEx_(CPU *c) { RET(0); }
 static void GetFileVersionInfoSizeA_(CPU *c) { RET(0); }
 
 static const w64_export_t named[] = {
-    { "USER32.dll", "MessageBoxA", MessageBoxA_ },
+    { "USER32.dll", "MessageBoxA", MessageBoxA_ }, { "USER32.dll", "MessageBoxExA", MessageBoxExA_ },
     { "SHELL32.dll", "SHGetFolderPathW", SHGetFolderPathW_ },
     { "SHELL32.dll", "ShellExecuteA", ShellExecuteA_ },
     { "SHELL32.dll", "ShellExecuteW", ShellExecuteW_ },

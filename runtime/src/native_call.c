@@ -161,9 +161,18 @@ void w64_native_call(CPU *c, uint64_t fn)
         break;
     }
     case NK_PRESENT:
-    case NK_PRESENT1:
-        c->rax = (uint64_t)(uint32_t)hp_native_present(kind, AP(0), fn, AU(1), AU(2), AP(3));
+    case NK_PRESENT1: {
+        int32_t hr = hp_native_present(kind, AP(0), fn, AU(1), AU(2), AP(3));
+        /* Gate log: the first Present proves the game got a swap chain and reached its
+         * frame loop (vs. hanging in window/device setup). Later presents stay quiet;
+         * hp_native_present already logs failures and periodic counts. */
+        static int gate;
+        if (__atomic_fetch_add(&gate, 1, __ATOMIC_RELAXED) == 0)
+            w64_log("[dxgi] Present gate: first Present%s(sync %u, flags %#x) -> %#x",
+                    kind == NK_PRESENT1 ? "1" : "", AU(1), AU(2), (uint32_t)hr);
+        c->rax = (uint64_t)(uint32_t)hr;
         break;
+    }
     case NK_CREATE_SC:          /* (this, device, DXGI_SWAP_CHAIN_DESC*, out) */
         w64_log("[dxgi] CreateSwapChain %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
                 rd32(A(2)), rd32(A(2) + 4), rd32(A(2) + 16), rd32(A(2) + 40), rd32(A(2) + 64), rd32(A(2) + 68), rd32(A(2) + 56),
@@ -219,7 +228,54 @@ static void D3D11CreateDevice_(CPU *c)
     w64_log("[d3d11] device created from%s", who);
     RET((uint32_t)hr);
 }
-static void D3D11CreateDeviceAndSwapChain_(CPU *c) { w64_log("[d3d11] D3D11CreateDeviceAndSwapChain not supported"); RET(0x80004001u); }
+static void com_release(void *o)
+{
+    if (o) ((uint32_t (*)(void *))((void **)*(void **)o)[2])(o);   /* IUnknown::Release */
+}
+/* D3D11CreateDeviceAndSwapChain(pAdapter, DriverType, Software, Flags, pFeatureLevels,
+ * FeatureLevels, SDKVersion, pSwapChainDesc, ppSwapChain, ppDevice, pFeatureLevel,
+ * ppImmediateContext): compose the two calls the game would otherwise make itself -
+ * D3D11CreateDevice, then IDXGIFactory::CreateSwapChain(device, desc, ppSwapChain) -
+ * instead of failing with E_NOTIMPL, which some titles treat as "no D3D11 at all". */
+static void D3D11CreateDeviceAndSwapChain_(CPU *c)
+{
+    void **pp_sc = (void **)AP(8), **pp_dev = (void **)AP(9), **pp_ctx = (void **)AP(11);
+    if (pp_sc) *pp_sc = NULL;
+    if (pp_dev) *pp_dev = NULL;
+    if (pp_ctx) *pp_ctx = NULL;
+    if (!AP(7)) RET(0x80070057u);                                  /* E_INVALIDARG: no swap chain desc */
+    if (AU(3) & 0x800u /* D3D11_CREATE_DEVICE_VIDEO_SUPPORT */) {
+        w64_log("[d3d11] D3D11CreateDeviceAndSwapChain(flags=0x%x VIDEO_SUPPORT) -> DXGI_ERROR_UNSUPPORTED", AU(3));
+        RET(0x887A0004u);
+    }
+    void *dev = NULL, *ctx = NULL, *sc = NULL, *factory = NULL;
+    int32_t hr = hp_d3d11_create_device(AP(0), AU(1), AU(3), AP(4), AU(5), AU(6), &dev, AP(10), &ctx);
+    if (hr < 0 || !dev) { com_release(ctx); RET((uint32_t)hr); }
+    /* IID_IDXGIFactory {7b7166ec-21c7-44ae-b21a-c9ae321ae369} */
+    static const uint8_t iid_factory[16] = { 0xec, 0x66, 0x71, 0x7b, 0xc7, 0x21, 0xae, 0x44,
+                                             0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69 };
+    hr = hp_dxgi_create_factory(0, iid_factory, &factory);
+    if (hr >= 0 && factory) {
+        /* IDXGIFactory vtable: IUnknown 0-2, IDXGIObject 3-6, EnumAdapters 7,
+         * MakeWindowAssociation 8, GetWindowAssociation 9, CreateSwapChain 10. */
+        typedef int32_t (*create_sc_t)(void *, void *, const void *, void **);
+        create_sc_t create_sc = (create_sc_t)((void **)*(void **)factory)[10];
+        w64_log("[d3d11] D3D11CreateDeviceAndSwapChain: CreateSwapChain %ux%u fmt %u hwnd %#llx",
+                rd32(A(7)), rd32(A(7) + 4), rd32(A(7) + 16), (unsigned long long)rd64(A(7) + 48));
+        hr = create_sc(factory, dev, AP(7), &sc);
+    }
+    com_release(factory);
+    if (hr < 0 || !sc) {
+        w64_log("[d3d11] D3D11CreateDeviceAndSwapChain -> %#x (no swap chain)", (uint32_t)hr);
+        com_release(sc); com_release(ctx); com_release(dev);
+        RET(hr < 0 ? (uint32_t)hr : 0x80004005u);                /* E_FAIL */
+    }
+    if (pp_sc) *pp_sc = sc; else com_release(sc);
+    if (pp_dev) *pp_dev = dev; else com_release(dev);
+    if (pp_ctx) *pp_ctx = ctx; else com_release(ctx);
+    w64_log("[d3d11] D3D11CreateDeviceAndSwapChain -> S_OK (device %p, swap chain %p)", dev, sc);
+    RET(0);
+}
 static void CreateDXGIFactory_(CPU *c) { RET((uint32_t)hp_dxgi_create_factory(0, AP(0), (void **)AP(1))); }
 static void CreateDXGIFactory2_(CPU *c) { RET((uint32_t)hp_dxgi_create_factory(AU(0), AP(1), (void **)AP(2))); }
 static void DXGIGetDebugInterface1_(CPU *c) { RET(0x80004002u); }      /* E_NOINTERFACE */

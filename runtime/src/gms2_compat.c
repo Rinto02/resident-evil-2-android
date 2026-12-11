@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -73,8 +74,189 @@ static void MoveFileA_(CPU *c)
 }
 static void HeapWalk_(CPU *c) { w64_set_last_error(259); RET(0); } /* ERROR_NO_MORE_ITEMS */
 static void GetFinalPathNameByHandleW_(CPU *c) { w64_set_last_error(1); RET(0); }
-static uint64_t g_tp_wait_id = 0x70500010ull;
-static void CreateThreadpoolWait_(CPU *c) { RET(__atomic_fetch_add(&g_tp_wait_id, 16, __ATOMIC_RELAXED)); }
+/* ---- threadpool wait + TrySubmitThreadpoolCallback ----
+ * Real semantics: SetThreadpoolWait arms a watcher that waits on the
+ * handle (consuming an auto-reset event/semaphore signal exactly like
+ * WaitForSingleObject) and then runs the callback on its own guest thread
+ * as cb(instance=NULL, context, wait, waitResult). Re-arming or closing
+ * suppresses a still-pending callback via the generation counter; the
+ * watcher thread itself may stay blocked on a never-signaled handle until
+ * it fires, then exits without calling back (objects are leaked, like the
+ * threadpool timer/work objects in k32_sync.c). The callback environment
+ * argument is ignored: everything runs on the default pool. */
+#define TPWAIT_MAGIC 0x54505741u   /* 'TPWA' */
+typedef struct {
+    uint32_t magic;
+    uint64_t cb, ctx;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int gen;                       /* bumped on re-arm/disarm/close: suppresses pending callbacks */
+    int pending;                   /* current-generation wait armed, not yet fired */
+    int running;                   /* callbacks currently executing */
+    int closing;
+} tpwait_t;
+typedef struct { tpwait_t *w; uint64_t handle; uint32_t ms; int gen; } tpwait_arm_t;
+static void *tpwait_main(void *arg)
+{
+    tpwait_arm_t *a = arg;
+    tpwait_t *w = a->w;
+    uint32_t r = w64_wait_objs(1, &a->handle, 0, a->ms);
+    pthread_mutex_lock(&w->mu);
+    if (a->gen == w->gen) w->pending = 0;
+    int fire = !w->closing && a->gen == w->gen;
+    if (fire) w->running++;
+    pthread_cond_broadcast(&w->cv);
+    pthread_mutex_unlock(&w->mu);
+    if (fire) {
+        CPU *c = w64_cpu();        /* guest stack, TEB, TLS, DLL_THREAD_ATTACH */
+        w64_call(c, w->cb, 4, 0ull, w->ctx, (uint64_t)(uintptr_t)w, (uint64_t)r);
+        w64_thread_detach();
+        pthread_mutex_lock(&w->mu);
+        w->running--;
+        pthread_cond_broadcast(&w->cv);
+        pthread_mutex_unlock(&w->mu);
+    }
+    free(a);
+    return NULL;
+}
+static tpwait_t *tpwait_of(uint64_t h)
+{
+    tpwait_t *w = (tpwait_t *)(uintptr_t)h;
+    return w && w->magic == TPWAIT_MAGIC ? w : NULL;
+}
+static void CreateThreadpoolWait_(CPU *c)   /* (cb, ctx, env) */
+{
+    if (!A(0)) { w64_set_last_error(87 /* ERROR_INVALID_PARAMETER */); RET(0); }
+    tpwait_t *w = calloc(1, sizeof *w);
+    w->magic = TPWAIT_MAGIC;
+    w->cb = A(0); w->ctx = A(1);
+    pthread_mutex_init(&w->mu, NULL);
+    pthread_cond_init(&w->cv, NULL);
+    RET((uintptr_t)w);
+}
+/* FILETIME timeout -> wait ms: NULL = infinite, negative = relative
+ * 100 ns units, positive = absolute FILETIME. */
+static uint32_t tpwait_timeout_ms(uint64_t ft_ptr)
+{
+    if (!ft_ptr) return 0xFFFFFFFFu;
+    int64_t due = (int64_t)rd64(ft_ptr);
+    if (due < 0) {
+        uint64_t ms = (uint64_t)(-due) / 10000ull;
+        return ms > 0xFFFFFFFEull ? 0xFFFFFFFEu : (uint32_t)ms;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    int64_t ft_now = 116444736000000000ll + (int64_t)ts.tv_sec * 10000000ll + ts.tv_nsec / 100;
+    if (due <= ft_now) return 0;
+    uint64_t ms = (uint64_t)(due - ft_now) / 10000ull;
+    return ms > 0xFFFFFFFEull ? 0xFFFFFFFEu : (uint32_t)ms;
+}
+static int tpwait_arm(tpwait_t *w, uint64_t handle, uint64_t timeout_ptr)
+{
+    pthread_mutex_lock(&w->mu);
+    w->gen++;                      /* any previous pending wait is superseded */
+    w->pending = 0;
+    if (!handle || w->closing) {   /* SetThreadpoolWait(w, NULL, NULL) disarms */
+        pthread_cond_broadcast(&w->cv);
+        pthread_mutex_unlock(&w->mu);
+        return 1;
+    }
+    tpwait_arm_t *a = malloc(sizeof *a);
+    a->w = w; a->handle = handle; a->ms = tpwait_timeout_ms(timeout_ptr); a->gen = w->gen;
+    w->pending = 1;
+    pthread_mutex_unlock(&w->mu);
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+#ifdef W64_LAZY_JIT
+    pthread_attr_setstacksize(&at, 8u << 20);
+#else
+    pthread_attr_setstacksize(&at, 64u << 20);   /* lifted frames live on the host stack */
+#endif
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_t th;
+    int r = pthread_create(&th, &at, tpwait_main, a);
+    pthread_attr_destroy(&at);
+    if (r) {
+        pthread_mutex_lock(&w->mu);
+        if (a->gen == w->gen) w->pending = 0;
+        pthread_cond_broadcast(&w->cv);
+        pthread_mutex_unlock(&w->mu);
+        free(a);
+        return 0;
+    }
+    return 1;
+}
+static void SetThreadpoolWait_(CPU *c)      /* (wait, handle, timeout) */
+{
+    tpwait_t *w = tpwait_of(A(0));
+    if (w) tpwait_arm(w, A(1), A(2));
+    RETV();
+}
+static void SetThreadpoolWaitEx_(CPU *c)    /* (wait, handle, timeout, reserved) -> BOOL */
+{
+    tpwait_t *w = tpwait_of(A(0));
+    if (!w) { w64_set_last_error(6 /* ERROR_INVALID_HANDLE */); RET(0); }
+    RET(tpwait_arm(w, A(1), A(2)));
+}
+static void WaitForThreadpoolWaitCallbacks_(CPU *c)   /* (wait, cancelPending) */
+{
+    tpwait_t *w = tpwait_of(A(0));
+    if (!w) RETV();
+    pthread_mutex_lock(&w->mu);
+    if (AI(1)) { w->gen++; w->pending = 0; }   /* cancel pending: suppress, don't wait for it to fire */
+    while (w->running || (!AI(1) && w->pending && !w->closing))
+        pthread_cond_wait(&w->cv, &w->mu);
+    pthread_mutex_unlock(&w->mu);
+    RETV();
+}
+static void CloseThreadpoolWait_(CPU *c)
+{
+    tpwait_t *w = tpwait_of(A(0));
+    if (w) {
+        pthread_mutex_lock(&w->mu);
+        w->closing = 1;
+        w->gen++;                  /* pending callback, if any, is suppressed */
+        w->pending = 0;
+        pthread_cond_broadcast(&w->cv);
+        pthread_mutex_unlock(&w->mu);
+    }
+    RETV();                        /* w is leaked: a watcher may still reference it */
+}
+typedef struct { uint64_t cb, ctx; } tpcb_t;
+static void *tpcb_main(void *arg)
+{
+    tpcb_t *t = arg;
+    CPU *c = w64_cpu();
+    w64_call(c, t->cb, 2, 0ull, t->ctx);   /* cb(instance=NULL, context) */
+    w64_thread_detach();
+    free(t);
+    return NULL;
+}
+static void TrySubmitThreadpoolCallback_(CPU *c)   /* (cb, ctx, env) -> BOOL */
+{
+    if (!A(0)) { w64_set_last_error(87 /* ERROR_INVALID_PARAMETER */); RET(0); }
+    tpcb_t *t = malloc(sizeof *t);
+    t->cb = A(0); t->ctx = A(1);
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+#ifdef W64_LAZY_JIT
+    pthread_attr_setstacksize(&at, 8u << 20);
+#else
+    pthread_attr_setstacksize(&at, 64u << 20);
+#endif
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_t th;
+    int r = pthread_create(&th, &at, tpcb_main, t);
+    pthread_attr_destroy(&at);
+    if (r) { free(t); w64_set_last_error(8 /* ERROR_NOT_ENOUGH_MEMORY */); RET(0); }
+    RET(1);
+}
+/* All overlapped I/O in this runtime completes synchronously before the
+ * initiating call returns, so nothing is ever pending to cancel and
+ * CancelIoEx succeeds trivially. Registered here (not k32_file.c) because
+ * this file's constructor priority beats the Fail0 stub in win_more.c -
+ * see the priority note at the bottom of this file. */
+static void CancelIoEx_(CPU *c) { RET(1); }
 
 /* ---- ADVAPI32 ---- */
 static void CryptAcquireContextA_(CPU *c)
@@ -372,8 +554,12 @@ static const w64_export_t gms2_exports[] = {
     { "KERNEL32.dll", "HeapWalk", HeapWalk_ },
     { "KERNEL32.dll", "GetFinalPathNameByHandleW", GetFinalPathNameByHandleW_ },
     { "KERNEL32.dll", "CreateThreadpoolWait", CreateThreadpoolWait_ },
-    { "KERNEL32.dll", "SetThreadpoolWait", retv_ },
-    { "KERNEL32.dll", "CloseThreadpoolWait", retv_ },
+    { "KERNEL32.dll", "SetThreadpoolWait", SetThreadpoolWait_ },
+    { "KERNEL32.dll", "SetThreadpoolWaitEx", SetThreadpoolWaitEx_ },
+    { "KERNEL32.dll", "WaitForThreadpoolWaitCallbacks", WaitForThreadpoolWaitCallbacks_ },
+    { "KERNEL32.dll", "CloseThreadpoolWait", CloseThreadpoolWait_ },
+    { "KERNEL32.dll", "TrySubmitThreadpoolCallback", TrySubmitThreadpoolCallback_ },
+    { "KERNEL32.dll", "CancelIoEx", CancelIoEx_ },
     /* ADVAPI32 */
     { "ADVAPI32.dll", "CryptAcquireContextA", CryptAcquireContextA_ },
     /* RPCRT4 */
@@ -445,4 +631,8 @@ static const w64_export_t gms2_exports[] = {
     { 0 }
 };
 
-__attribute__((constructor(102))) static void gms2_compat_init(void) { w64_register(gms2_exports); }
+/* Priority 101 (was 102): first registration wins in w64_find, and
+ * CancelIoEx above must beat the Fail0 stub in win_more.c (102). Every
+ * other name in this table either is unique or already won against
+ * 104/unprioritized tables, so no existing resolution changes. */
+__attribute__((constructor(101))) static void gms2_compat_init(void) { w64_register(gms2_exports); }

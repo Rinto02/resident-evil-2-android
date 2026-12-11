@@ -54,8 +54,110 @@ static void SteamInternal_SteamAPI_Init_(CPU *c)
 }
 static void SteamAPI_GetHSteamUser_(CPU *c) { RET(1); }
 static void SteamAPI_Shutdown_(CPU *c) { RETV(); }
-static void SteamAPI_RegisterCallback_(CPU *c) { RETV(); }
-static void SteamAPI_UnregisterCallback_(CPU *c) { RETV(); }
+
+/* ---- CCallback registry + event queue, dispatched from RunCallbacks ----
+ * CCallbackBase layout (steam_api.h): vptr, uint8 m_nCallbackFlags (+8),
+ * int m_iCallback (+12). MSVC reverses the overloaded virtual Run()s, so
+ * vtable[0] = Run(pv, bIOFailure, hCall) (CallResult, below) and
+ * vtable[1] = Run(pv) (plain callback), vtable[2] = GetCallbackSizeBytes. */
+#define MAX_STEAM_CALLBACKS 128
+#define MAX_STEAM_EVENTS 64
+#define STEAM_CB_SERVERS_CONNECTED 101 /* SteamServersConnected_t, empty */
+static struct { uint64_t cb; int32_t icb; } g_callbacks[MAX_STEAM_CALLBACKS];
+static struct { int32_t icb; uint32_t size; uint8_t data[64]; } g_events[MAX_STEAM_EVENTS];
+static int g_nevents;
+static int g_servers_connected_queued;
+static pthread_mutex_t g_cb_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void steam_queue_event(int32_t icb, const void *data, uint32_t size)
+{
+    if (size > sizeof g_events[0].data) size = sizeof g_events[0].data;
+    pthread_mutex_lock(&g_cb_mu);
+    if (g_nevents < MAX_STEAM_EVENTS) {
+        g_events[g_nevents].icb = icb;
+        g_events[g_nevents].size = size;
+        memset(g_events[g_nevents].data, 0, sizeof g_events[0].data);
+        if (data && size) memcpy(g_events[g_nevents].data, data, size);
+        g_nevents++;
+    } else {
+        w64_log("[steam] callback event queue full, dropping iCallback=%d", icb);
+    }
+    pthread_mutex_unlock(&g_cb_mu);
+}
+
+static void SteamAPI_RegisterCallback_(CPU *c)
+{
+    uint64_t cb = A(0);
+    int32_t icb = AI(1);
+    if (!cb) RETV();
+    /* The flat API also stamps the object, like steam_api.h's inline does. */
+    wr32(cb + 12, (uint32_t)icb);
+    wr8(cb + 8, (uint8_t)(rd8(cb + 8) | 0x01)); /* k_ECallbackFlagsRegistered */
+    int want_connected = 0;
+    pthread_mutex_lock(&g_cb_mu);
+    int known = 0;
+    for (int i = 0; i < MAX_STEAM_CALLBACKS; i++) {
+        if (g_callbacks[i].cb == cb && g_callbacks[i].icb == icb) { known = 1; break; }
+    }
+    if (!known) {
+        for (int i = 0; i < MAX_STEAM_CALLBACKS; i++) {
+            if (!g_callbacks[i].cb) { g_callbacks[i].cb = cb; g_callbacks[i].icb = icb; known = 1; break; }
+        }
+        if (!known) w64_log("[steam] RegisterCallback table full (iCallback=%d)", icb);
+    }
+    /* Fake client is "connected": tell a listener once, via RunCallbacks. */
+    if (steam_fake() && icb == STEAM_CB_SERVERS_CONNECTED && !g_servers_connected_queued) {
+        g_servers_connected_queued = 1;
+        want_connected = 1;
+    }
+    pthread_mutex_unlock(&g_cb_mu);
+    if (want_connected) steam_queue_event(STEAM_CB_SERVERS_CONNECTED, NULL, 0);
+    RETV();
+}
+
+static void SteamAPI_UnregisterCallback_(CPU *c)
+{
+    uint64_t cb = A(0);
+    if (!cb) RETV();
+    pthread_mutex_lock(&g_cb_mu);
+    for (int i = 0; i < MAX_STEAM_CALLBACKS; i++) {
+        if (g_callbacks[i].cb == cb) { g_callbacks[i].cb = 0; g_callbacks[i].icb = 0; }
+    }
+    pthread_mutex_unlock(&g_cb_mu);
+    wr8(cb + 8, (uint8_t)(rd8(cb + 8) & ~0x01));
+    RETV();
+}
+
+/* Deliver queued events to matching registrants. Snapshot under the lock,
+ * call with no lock held: a handler may register/unregister/re-enter. */
+static void steam_dispatch_callbacks(CPU *c)
+{
+    for (int guard = 0; guard < MAX_STEAM_EVENTS * 4; guard++) {
+        int32_t icb;
+        uint8_t payload[64];
+        uint64_t targets[MAX_STEAM_CALLBACKS];
+        int ntargets = 0;
+        pthread_mutex_lock(&g_cb_mu);
+        if (!g_nevents) { pthread_mutex_unlock(&g_cb_mu); return; }
+        icb = g_events[0].icb;
+        memcpy(payload, g_events[0].data, sizeof payload);
+        memmove(&g_events[0], &g_events[1], sizeof g_events[0] * (size_t)(--g_nevents));
+        for (int i = 0; i < MAX_STEAM_CALLBACKS; i++) {
+            if (g_callbacks[i].cb && g_callbacks[i].icb == icb)
+                targets[ntargets++] = g_callbacks[i].cb;
+        }
+        pthread_mutex_unlock(&g_cb_mu);
+        for (int i = 0; i < ntargets; i++) {
+            uint64_t vt = rd64(targets[i]);
+            uint64_t run_fn = vt ? rd64(vt + 8) : 0; /* vtable[1] = Run(pvParam) */
+            if (run_fn) {
+                w64_log("[steam] firing callback iCallback=%d cb=%#llx fn=%#llx",
+                        icb, (unsigned long long)targets[i], (unsigned long long)run_fn);
+                w64_call(c, run_fn, 2, targets[i], (uint64_t)(uintptr_t)payload);
+            }
+        }
+    }
+}
 
 /* ---- Async SteamAPICall_t table for ISteamRemoteStorage014 saves ---- */
 typedef struct {
@@ -184,6 +286,7 @@ static void SteamAPI_RunCallbacks_(CPU *c)
             }
         }
     }
+    steam_dispatch_callbacks(c);
     RETV();
 }
 static void SteamGameServer_RunCallbacks_(CPU *c) { RETV(); }
@@ -266,7 +369,8 @@ static void method(CPU *c)
         }
         else if (k == 21) r = (uintptr_t)"english";
     } else if (!strncmp(ifn, "STEAMAPPS_INTERFACE_VERSION", 27) || !strncmp(ifn, "SteamApps", 9)) {
-        if (k == 0 || k == 6 || k == 7) r = 1;                /* BIsSubscribed, BIsSubscribedApp, BIsDlcInstalled */
+        if (k == 0 || k == 6) r = 1;                          /* BIsSubscribed, BIsSubscribedApp */
+        else if (k == 7 || k == 10 || k == 11) r = 0;         /* BIsDlcInstalled / GetDLCCount / BGetDLCDataByIndex: consistently no DLC */
         else if (k == 4) r = (uintptr_t)"english";
         else if (k == 5) r = (uintptr_t)"english";
         else if (k == 15) r = 0;

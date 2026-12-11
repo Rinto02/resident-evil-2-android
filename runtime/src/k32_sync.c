@@ -745,13 +745,26 @@ static void TryAcquireSRWLockShared_(CPU *c)
     RET(ok);
 }
 
-static int timed_wait(pthread_cond_t *cv, pthread_mutex_t *m, uint32_t ms)
+/* Deadline-based timed wait: callers that loop on spurious wakeups compute
+ * the deadline ONCE (monotonic ns, 0 = infinite) so each wakeup does not
+ * restart the full timeout - the old per-call now+ms could stretch a wait
+ * indefinitely under repeated wakeups. The condvars here use the default
+ * CLOCK_REALTIME, so the remaining monotonic interval is converted to a
+ * realtime abstime on every entry. */
+static uint64_t wait_deadline(uint32_t ms)
 {
-    if (ms == INFINITE_) return pthread_cond_wait(cv, m);
+    return ms == INFINITE_ ? 0 : w64_now_ns() + (uint64_t)ms * 1000000ull;
+}
+static int timed_wait_until(pthread_cond_t *cv, pthread_mutex_t *m, uint64_t deadline_ns)
+{
+    if (!deadline_ns) return pthread_cond_wait(cv, m);
+    uint64_t now = w64_now_ns();
+    if (now >= deadline_ns) return ETIMEDOUT;
+    uint64_t rem = deadline_ns - now;
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += ms / 1000;
-    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+    ts.tv_sec += (time_t)(rem / 1000000000ull);
+    ts.tv_nsec += (long)(rem % 1000000000ull);
     if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
     return pthread_cond_timedwait(cv, m, &ts);
 }
@@ -761,11 +774,12 @@ static void SleepConditionVariableSRW_(CPU *c)
     cond_t *cv = cond_of(A(0));
     srw_t *s = srw_of(A(1));
     uint32_t ms = AU(2), shared = AU(3) & 1;
+    uint64_t deadline = wait_deadline(ms);
     pthread_mutex_lock(&cv->m);
     uint64_t seq = cv->seq;
     if (shared) srw_unlock_s(s); else srw_unlock_x(s);
     int to = 0;
-    while (cv->seq == seq && !to) to = timed_wait(&cv->cv, &cv->m, ms) == ETIMEDOUT;
+    while (cv->seq == seq && !to) to = timed_wait_until(&cv->cv, &cv->m, deadline) == ETIMEDOUT;
     pthread_mutex_unlock(&cv->m);
     if (shared) srw_lock_s(s); else srw_lock_x(s);
     if (to) { w64_set_last_error(1460 /* ERROR_TIMEOUT */); RET(0); }
@@ -794,13 +808,14 @@ static void SleepConditionVariableCS_(CPU *c)
     cs_lock_t *m = cs_lock_of(cs);
     uint64_t me = w64_thread_id();
     uint32_t rec = m->rec ? m->rec : 1;
+    uint64_t deadline = wait_deadline(ms);
     pthread_mutex_lock(&cv->m);
     uint64_t seq = cv->seq;
     wr32(cs + 0xC, 0); wr64(cs + 0x10, 0);
     m->rec = 1;
     cs_leave(m);
     int to = 0;
-    while (cv->seq == seq && !to) to = timed_wait(&cv->cv, &cv->m, ms) == ETIMEDOUT;
+    while (cv->seq == seq && !to) to = timed_wait_until(&cv->cv, &cv->m, deadline) == ETIMEDOUT;
     pthread_mutex_unlock(&cv->m);
     cs_enter(m, me);
     m->rec = rec;
@@ -857,6 +872,8 @@ typedef struct {
     int kind;                    /* H_EVENT, H_MUTEX, H_SEM, H_THREAD */
     int manual;                  /* event manual-reset flag */
     _Atomic int32_t signaled;    /* event state (lock-free atomic + futex) */
+    _Atomic uint32_t ev_gen;     /* event: bumped on every state change; the futex sleep word */
+    _Atomic uint32_t pulse_gen;  /* event: bumped only by PulseEvent (manual-reset release) */
     _Atomic int32_t count;       /* semaphore (lock-free atomic + futex) */
     int32_t max;                 /* semaphore max */
     uint64_t owner; int rec;     /* mutex */
@@ -989,28 +1006,66 @@ static inline int event_try_take(wobj_t *o)
     return atomic_compare_exchange_strong_explicit(&o->signaled, &one, 0,
                                                    memory_order_acq_rel, memory_order_acquire);
 }
-static inline void event_set_fast(wobj_t *o)
+static inline void event_wake(wobj_t *o, int all)
 {
-    atomic_store_explicit(&o->signaled, 1, memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
-    if (__builtin_expect(atomic_load_explicit(&o->waiters, memory_order_relaxed) != 0, 0))
-        syscall(SYS_futex, (int32_t *)&o->signaled, FUTEX_WAKE_PRIVATE, o->manual ? INT32_MAX : 1, NULL, NULL, 0);
+    if (__builtin_expect(atomic_load_explicit(&o->waiters, memory_order_relaxed) != 0, 0)) {
+        /* Waiters sleep on ev_gen (see event_wait_fast); also wake the old
+         * signaled word in case anything still sleeps there. */
+        syscall(SYS_futex, (uint32_t *)&o->ev_gen, FUTEX_WAKE_PRIVATE, all ? INT32_MAX : 1, NULL, NULL, 0);
+        syscall(SYS_futex, (int32_t *)&o->signaled, FUTEX_WAKE_PRIVATE, all ? INT32_MAX : 1, NULL, NULL, 0);
+    }
     if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0)) {
         pthread_mutex_lock(&g_multi_mu);
         pthread_cond_broadcast(&g_wcv);
         pthread_mutex_unlock(&g_multi_mu);
     }
 }
+static inline void event_set_fast(wobj_t *o)
+{
+    atomic_store_explicit(&o->signaled, 1, memory_order_release);
+    atomic_fetch_add_explicit(&o->ev_gen, 1, memory_order_acq_rel);
+    event_wake(o, o->manual);
+}
 static inline void event_reset_fast(wobj_t *o)
 {
     atomic_store_explicit(&o->signaled, 0, memory_order_release);
+    atomic_fetch_add_explicit(&o->ev_gen, 1, memory_order_acq_rel);
+}
+/* PulseEvent: manual-reset releases every thread waiting NOW and leaves the
+ * event nonsignaled; auto-reset releases one waiter, or nobody (no latch)
+ * when none is waiting. The manual case cannot be set+wake+reset - a waiter
+ * that has not rechecked yet would see the reset and sleep on. Instead the
+ * generation bump itself is the release: waiters captured pulse_gen on entry
+ * (event_wait_fast, and the multi-object path in w64_wait_objs) and succeed
+ * when it changes, while later waiters capture the new generation and wait
+ * normally. Sleeping on ev_gen also closes the missed-wake window a pulse
+ * of the signaled word alone would have. */
+static inline void event_pulse_fast(wobj_t *o)
+{
+    if (o->manual) {
+        atomic_store_explicit(&o->signaled, 0, memory_order_release);
+        atomic_fetch_add_explicit(&o->pulse_gen, 1, memory_order_acq_rel);
+        atomic_fetch_add_explicit(&o->ev_gen, 1, memory_order_acq_rel);
+        event_wake(o, 1);
+        return;
+    }
+    uint32_t w = atomic_load_explicit(&o->waiters, memory_order_relaxed);
+    uint32_t mw = atomic_load_explicit(&o->multi_waiters, memory_order_relaxed);
+    if (!w && !mw) return;               /* nobody waiting: pulse is lost, like Windows */
+    atomic_store_explicit(&o->signaled, 1, memory_order_release);
+    atomic_fetch_add_explicit(&o->ev_gen, 1, memory_order_acq_rel);
+    event_wake(o, 0);                    /* one futex waiter; multi waiters race the same CAS take */
 }
 static inline uint32_t event_wait_fast(wobj_t *x, uint32_t ms)
 {
+    uint32_t pulse0 = atomic_load_explicit(&x->pulse_gen, memory_order_acquire);
     int lp = w64_low_power_mode();
     int max_spin = (atomic_load_explicit(&x->waiters, memory_order_relaxed) == 0)
                  ? (lp ? 32 : 256) : (lp ? 8 : 32);
     for (int spin = 0; ; spin++) {
+        if (x->manual && atomic_load_explicit(&x->pulse_gen, memory_order_acquire) != pulse0)
+            return WAIT_OBJECT_0;        /* pulsed while waiting */
         if (event_try_take(x)) return WAIT_OBJECT_0;
         if (ms == 0) return WAIT_TIMEOUT;
         if (spin < max_spin) {
@@ -1024,6 +1079,14 @@ static inline uint32_t event_wait_fast(wobj_t *x, uint32_t ms)
     uint64_t deadline = (ms == INFINITE_) ? 0 : (w64_now_ns() + (uint64_t)ms * 1000000ull);
     atomic_fetch_add_explicit(&x->waiters, 1, memory_order_seq_cst);
     for (;;) {
+        /* Snapshot the generation BEFORE checking state: any set/reset/pulse
+         * after this point changes ev_gen, so the futex below returns
+         * EAGAIN instead of sleeping through the wakeup. */
+        uint32_t gen = atomic_load_explicit(&x->ev_gen, memory_order_acquire);
+        if (x->manual && atomic_load_explicit(&x->pulse_gen, memory_order_acquire) != pulse0) {
+            atomic_fetch_sub_explicit(&x->waiters, 1, memory_order_relaxed);
+            return WAIT_OBJECT_0;        /* pulsed while waiting */
+        }
         if (event_try_take(x)) {
             atomic_fetch_sub_explicit(&x->waiters, 1, memory_order_relaxed);
             return WAIT_OBJECT_0;
@@ -1040,7 +1103,7 @@ static inline uint32_t event_wait_fast(wobj_t *x, uint32_t ms)
             ts.tv_nsec = (long)(rem % 1000000000ull);
             tsp = &ts;
         }
-        syscall(SYS_futex, (int32_t *)&x->signaled, FUTEX_WAIT_PRIVATE, 0, tsp, NULL, 0);
+        syscall(SYS_futex, (uint32_t *)&x->ev_gen, FUTEX_WAIT_PRIVATE, gen, tsp, NULL, 0);
     }
 }
 
@@ -1086,6 +1149,14 @@ void w64_signal_event(uint64_t h)
     wobj_t *o = wobj(h);
     if (o) event_set_fast(o);
 }
+int w64_pulse_event(uint64_t h)
+{
+    wobj_t *o = wobj(h);
+    if (!o || o->kind != H_EVENT) { w64_set_last_error(ERROR_INVALID_HANDLE); return 0; }
+    event_pulse_fast(o);
+    return 1;
+}
+static void PulseEvent_(CPU *c) { RET(w64_pulse_event(A(0))); }
 static void ResetEvent_(CPU *c)
 {
     wobj_t *o = wobj(A(0));
@@ -1203,6 +1274,24 @@ static int w_try_take(wobj_t *o, uint64_t me)
     return 1;
 }
 
+/* A manual-reset event pulsed after this wait began counts as ready for
+ * this wait only (pulse0 = pulse_gen captured on entry); taking it does
+ * not consume anything, the event is already nonsignaled again. */
+static int w_pulsed(wobj_t *o, uint32_t pulse0)
+{
+    return o->kind == H_EVENT && o->manual &&
+           atomic_load_explicit(&o->pulse_gen, memory_order_acquire) != pulse0;
+}
+static int w_ready_p(wobj_t *o, uint64_t me, uint32_t pulse0)
+{
+    return w_pulsed(o, pulse0) || w_ready(o, me);
+}
+static int w_try_take_p(wobj_t *o, uint64_t me, uint32_t pulse0)
+{
+    if (w_pulsed(o, pulse0)) return 1;
+    return w_try_take(o, me);
+}
+
 uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
 {
     wobj_t *o[64];
@@ -1222,12 +1311,13 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
     /* Per-object mutex + condvar for WaitForSingleObject (n == 1): zero global lock contention! */
     if (n == 1) {
         wobj_t *x = o[0];
+        uint64_t deadline = wait_deadline(ms);
         pthread_mutex_lock(&x->mu);
         for (;;) {
             if (w_try_take(x, me)) { pthread_mutex_unlock(&x->mu); return WAIT_OBJECT_0; }
             if (ms == 0) break;
             atomic_fetch_add_explicit(&x->waiters, 1, memory_order_relaxed);
-            int r = timed_wait(&x->cv, &x->mu, ms);
+            int r = timed_wait_until(&x->cv, &x->mu, deadline);
             atomic_fetch_sub_explicit(&x->waiters, 1, memory_order_relaxed);
             if (r == ETIMEDOUT) {
                 if (w_try_take(x, me)) { pthread_mutex_unlock(&x->mu); return WAIT_OBJECT_0; }
@@ -1250,6 +1340,10 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
         while (j >= 0 && (uintptr_t)u[j] > (uintptr_t)key) { u[j + 1] = u[j]; j--; }
         u[j + 1] = key;
     }
+    uint32_t pulse0[64];
+    for (int i = 0; i < n; i++)
+        pulse0[i] = atomic_load_explicit(&o[i]->pulse_gen, memory_order_acquire);
+    uint64_t deadline = wait_deadline(ms);
     pthread_mutex_lock(&g_multi_mu);
     for (int i = 0; i < nu; i++) {
         pthread_mutex_lock(&u[i]->mu);
@@ -1259,11 +1353,11 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
     for (;;) {
         if (all) {
             int ok = 1;
-            for (int i = 0; i < n; i++) if (!w_ready(o[i], me)) { ok = 0; break; }
+            for (int i = 0; i < n; i++) if (!w_ready_p(o[i], me, pulse0[i])) { ok = 0; break; }
             if (ok) {
                 int taken = 0;
                 for (int i = 0; i < n; i++) {
-                    if (!w_try_take(o[i], me)) {
+                    if (!w_try_take_p(o[i], me, pulse0[i])) {
                         for (int j = 0; j < taken; j++) {
                             if (o[j]->kind == H_SEM) sem_post_fast(o[j], 1);
                             else if (o[j]->kind == H_EVENT && !o[j]->manual) event_set_fast(o[j]);
@@ -1278,16 +1372,16 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
         } else {
             int hit = -1;
             for (int i = 0; i < n; i++)
-                if (w_try_take(o[i], me)) { hit = i; break; }
+                if (w_try_take_p(o[i], me, pulse0[i])) { hit = i; break; }
             if (hit >= 0) { res = WAIT_OBJECT_0 + (uint32_t)hit; break; }
         }
         if (ms == 0) break;
         for (int i = nu - 1; i >= 0; i--) pthread_mutex_unlock(&u[i]->mu);
-        int r = timed_wait(&g_wcv, &g_multi_mu, ms);
+        int r = timed_wait_until(&g_wcv, &g_multi_mu, deadline);
         for (int i = 0; i < nu; i++) pthread_mutex_lock(&u[i]->mu);
         if (r == ETIMEDOUT) {
             for (int i = 0; i < n && !all; i++)
-                if (w_try_take(o[i], me)) { res = WAIT_OBJECT_0 + (uint32_t)i; break; }
+                if (w_try_take_p(o[i], me, pulse0[i])) { res = WAIT_OBJECT_0 + (uint32_t)i; break; }
             break;
         }
     }
@@ -1316,6 +1410,51 @@ int w64_close_waitable(uint64_t h)
     wtimer_disarm_handle(h);
     w64_handle_close(h);     /* the object leaks deliberately: threads may still signal it */
     return 1;
+}
+
+/* Thread-object registry: tid -> the ONE wobj_t for that thread, so
+ * CreateThread, OpenThread and DuplicateHandle(GetCurrentThread()) all
+ * hand out distinct handle values referencing the same object (exit state
+ * included). Previously DuplicateHandle minted a fresh object that never
+ * signaled, OpenThread minted one per call, and duplicating any other
+ * handle aliased the same handle value, so closing the duplicate closed
+ * the original. Objects are never freed, so registry pointers stay valid. */
+typedef struct { uint64_t tid; wobj_t *o; } thr_reg_t;
+static thr_reg_t *g_thr_reg;
+static int g_nthr_reg, g_capthr_reg;
+static pthread_mutex_t g_thr_reg_mu = PTHREAD_MUTEX_INITIALIZER;
+static wobj_t *thread_obj_lookup(uint64_t tid)
+{
+    wobj_t *o = NULL;
+    pthread_mutex_lock(&g_thr_reg_mu);
+    for (int i = 0; i < g_nthr_reg; i++)
+        if (g_thr_reg[i].tid == tid) { o = g_thr_reg[i].o; break; }
+    pthread_mutex_unlock(&g_thr_reg_mu);
+    return o;
+}
+/* Existing object for tid, or a new registered one. CreateThread adopts a
+ * placeholder an earlier OpenThread created for its (not yet allocated) tid
+ * instead of replacing it, keeping every handle on the same object. */
+static wobj_t *thread_obj_for(uint64_t tid)
+{
+    pthread_mutex_lock(&g_thr_reg_mu);
+    for (int i = 0; i < g_nthr_reg; i++)
+        if (g_thr_reg[i].tid == tid) {
+            wobj_t *o = g_thr_reg[i].o;
+            pthread_mutex_unlock(&g_thr_reg_mu);
+            return o;
+        }
+    wobj_t *o = wobj_alloc(H_THREAD);
+    o->tid = tid;
+    if (g_nthr_reg == g_capthr_reg) {
+        g_capthr_reg = g_capthr_reg ? g_capthr_reg * 2 : 64;
+        g_thr_reg = realloc(g_thr_reg, sizeof *g_thr_reg * (size_t)g_capthr_reg);
+    }
+    g_thr_reg[g_nthr_reg].tid = tid;
+    g_thr_reg[g_nthr_reg].o = o;
+    g_nthr_reg++;
+    pthread_mutex_unlock(&g_thr_reg_mu);
+    return o;
 }
 
 /* ------------------------------------------------------------------ threads */
@@ -1388,7 +1527,7 @@ static void CreateThread_(CPU *c)
 {
     thr_t *t = calloc(1, sizeof *t);
     t->start = A(2); t->param = A(3); t->tid = w64_alloc_tid();
-    t->obj = wobj_alloc(H_THREAD);
+    t->obj = thread_obj_for(t->tid);      /* same object OpenThread/DuplicateHandle see */
     t->obj->tid = t->tid;
     if (AU(4) & 4) t->obj->start_hold = 1;          /* CREATE_SUSPENDED */
     uint64_t h = w64_handle_new(H_THREAD, t->obj);
@@ -1597,29 +1736,69 @@ static void GetThreadContext_(CPU *c)
     RET(1);
 }
 static void GetThreadId_(CPU *c) { RET(thread_tid(A(0))); }
-/* DuplicateHandle(GetCurrentThread()) is how threads hand out a real handle to themselves. */
+/* DuplicateHandle(srcProc, src, dstProc, &out, access, inherit, flags):
+ * a NEW handle value referencing the SAME object, so closing either handle
+ * leaves the other usable and both observe the same state. This includes
+ * the GetCurrentThread() pseudo-handle (-2), resolved through the thread
+ * registry to the calling thread's real object. */
 static void DuplicateHandle_(CPU *c)
 {
     uint64_t src = A(1), out = A(3);
-    if (src == (uint64_t)-2) {
-        wobj_t *o = wobj_alloc(H_THREAD);
-        o->tid = w64_thread_id();
-        if (out) wr64(out, w64_handle_new(H_THREAD, o));
-        RET(1);
+    if (!out) { w64_set_last_error(87 /* ERROR_INVALID_PARAMETER */); RET(0); }
+    wr64(out, 0);
+    uint64_t dup = 0;
+    void *dup_obj = NULL;
+    int dup_type = H_FREE;
+    if (src == (uint64_t)-2) {            /* GetCurrentThread() pseudo-handle */
+        dup = w64_handle_new(H_THREAD, thread_obj_for(w64_thread_id()));
+    } else if (src == (uint64_t)-1) {     /* GetCurrentProcess(): the runtime's only process handle */
+        dup = src;
+    } else {
+        int type = w64_handle_type(src);
+        void *obj = type != H_FREE ? w64_handle_get(src, type) : NULL;
+        if (obj) {
+            dup_obj = obj; dup_type = type;
+            dup = w64_handle_new(type, obj);
+            if (dup && (type == H_FILE || type == H_MAPPING)) w64_dup_obj_ref(obj);
+            if (dup) w64_iocp_dup_handle(src, dup);   /* completion-port association follows the object */
+        } else {
+            dup = src;                    /* std/fake handles have no object to share; alias as before */
+        }
     }
-    if (out) wr64(out, src);
+    if (!dup) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
+    wr64(out, dup);
+    if ((uint32_t)w64_arg(c, 6) & 1 /* DUPLICATE_CLOSE_SOURCE */ && dup != src) {
+        if (dup_obj && (dup_type == H_FILE || dup_type == H_MAPPING))
+            w64_release_obj_ref(dup_obj); /* source's reference; dup's keeps it alive */
+        w64_iocp_forget_handle(src);
+        w64_handle_close(src);            /* drop only the source slot; the object lives on via dup */
+    }
     RET(1);
 }
 
+static void mark_self_exited(uint32_t code)
+{
+    /* Threads not created by CreateThread (main, threadpool, work items)
+     * still have a registered object if anyone duplicated/opened them;
+     * signal it so waiters on those handles are released. */
+    wobj_t *o = thread_obj_lookup(w64_thread_id());
+    if (!o) return;
+    pthread_mutex_lock(&o->mu);
+    o->exited = 1;
+    o->code = code;
+    wobj_wake_unlock(o, 1, 1);
+}
 static void ExitThread_(CPU *c)
 {
     if (t_thr) { t_thr->exit_code = AU(0); _longjmp(t_thr->exit_jb, 1); }
     w64_log("ExitThread on a thread not created by CreateThread");
+    mark_self_exited(AU(0));
     pthread_exit(NULL);
 }
 static void FreeLibraryAndExitThread_(CPU *c)
 {
     if (t_thr) { t_thr->exit_code = AU(1); _longjmp(t_thr->exit_jb, 1); }
+    mark_self_exited(AU(1));
     pthread_exit(NULL);
 }
 static void GetExitCodeThread_(CPU *c)
@@ -1977,9 +2156,12 @@ static void DeleteTimerQueueTimer_(CPU *c) { tqt_t *t = AP(1); if (t) t->stop = 
 
 static void OpenThread_(CPU *c)                           /* (access, inherit, tid) */
 {
-    wobj_t *o = wobj_alloc(H_THREAD);
-    o->tid = AU(2);
-    RET(w64_handle_new(H_THREAD, o));
+    /* Same object CreateThread registered for this tid (a placeholder is
+     * registered for a tid not seen yet - e.g. the main thread or a
+     * threadpool thread - so repeated opens still share one object, and
+     * CreateThread adopts it if the tid is allocated later). */
+    if (!AU(2)) { w64_set_last_error(87 /* ERROR_INVALID_PARAMETER */); RET(0); }
+    RET(w64_handle_new(H_THREAD, thread_obj_for(AU(2))));
 }
 static void SetThreadAffinityMask_(CPU *c) { RET(0xFF); }
 static void SetThreadErrorMode_(CPU *c) { if (A(1)) wr32(A(1), 0); RET(1); }
@@ -2117,6 +2299,7 @@ static const w64_export_t k32_sync_exports[] = {
     { "KERNEL32.dll", "CreateMutexA", CreateMutexW_ },
     { "KERNEL32.dll", "CreateSemaphoreExW", CreateSemaphoreExW_ },
     { "KERNEL32.dll", "SetEvent", SetEvent_ },
+    { "KERNEL32.dll", "PulseEvent", PulseEvent_ },
     { "KERNEL32.dll", "ResetEvent", ResetEvent_ },
     { "WS2_32.dll", "WSACreateEvent", WSACreateEvent_k32_ },
     { "WS2_32.dll", "WSACloseEvent", WSACloseEvent_k32_ },

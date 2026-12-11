@@ -618,7 +618,14 @@ static void GetNamedPipeHandleStateA_(CPU *c)
  * Objects are H_OTHER handles like other runtime objects; CloseHandle
  * (k32_file.c) drops the handle and deliberately leaks the object, so a
  * thread blocked in GetQueuedCompletionStatus on a just-closed port keeps
- * a valid pointer and simply times out. */
+ * a valid pointer and simply times out.
+ *
+ * CreateIoCompletionPort associations live in a handle -> (port, key) map
+ * so overlapped I/O completion (k32_file.c ReadFile/WriteFile, WSARecvFrom
+ * below) can post a packet to the right port under the right key via
+ * w64_iocp_post_for_handle. Previously only the last association was
+ * remembered on the port and nothing ever posted for real I/O, so a
+ * completion-port consumer blocked forever. */
 typedef struct iocp_ent {
     uint32_t bytes;
     uint64_t key, overlapped;
@@ -630,52 +637,108 @@ typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     iocp_ent_t *head, *tail;
-    uint64_t assoc_file, assoc_key;       /* last CreateIoCompletionPort association */
 } iocp_t;
 static iocp_t *iocp_of(uint64_t h)
 {
-    /* H_OTHER is shared with named pipes; tell them apart by registry. */
+    /* H_OTHER is shared with named pipes; tell them apart by magic. */
     iocp_t *p = w64_handle_get(h, H_OTHER);
     return p && p->magic == IOCP_MAGIC ? p : NULL;
+}
+typedef struct { uint64_t file, key; iocp_t *port; } iocp_assoc_t;
+static iocp_assoc_t *g_iocp_assoc;
+static int g_niocp_assoc, g_capiocp_assoc;
+static pthread_mutex_t g_iocp_assoc_mu = PTHREAD_MUTEX_INITIALIZER;
+static void iocp_associate(uint64_t file, iocp_t *port, uint64_t key)
+{
+    if (!file || file == INVALID_HANDLE) return;
+    pthread_mutex_lock(&g_iocp_assoc_mu);
+    for (int i = 0; i < g_niocp_assoc; i++)
+        if (g_iocp_assoc[i].file == file) {
+            g_iocp_assoc[i].port = port;
+            g_iocp_assoc[i].key = key;
+            pthread_mutex_unlock(&g_iocp_assoc_mu);
+            return;
+        }
+    if (g_niocp_assoc == g_capiocp_assoc) {
+        g_capiocp_assoc = g_capiocp_assoc ? g_capiocp_assoc * 2 : 32;
+        g_iocp_assoc = realloc(g_iocp_assoc, sizeof *g_iocp_assoc * (size_t)g_capiocp_assoc);
+    }
+    g_iocp_assoc[g_niocp_assoc].file = file;
+    g_iocp_assoc[g_niocp_assoc].key = key;
+    g_iocp_assoc[g_niocp_assoc].port = port;
+    g_niocp_assoc++;
+    pthread_mutex_unlock(&g_iocp_assoc_mu);
+}
+void w64_iocp_forget_handle(uint64_t h)
+{
+    pthread_mutex_lock(&g_iocp_assoc_mu);
+    for (int i = 0; i < g_niocp_assoc; i++)
+        if (g_iocp_assoc[i].file == h) { g_iocp_assoc[i] = g_iocp_assoc[--g_niocp_assoc]; break; }
+    pthread_mutex_unlock(&g_iocp_assoc_mu);
+}
+void w64_iocp_dup_handle(uint64_t src, uint64_t dst)
+{
+    /* A duplicated handle references the same file object, so it shares
+     * the source's completion-port association and key. */
+    iocp_t *port = NULL;
+    uint64_t key = 0;
+    pthread_mutex_lock(&g_iocp_assoc_mu);
+    for (int i = 0; i < g_niocp_assoc; i++)
+        if (g_iocp_assoc[i].file == src) { port = g_iocp_assoc[i].port; key = g_iocp_assoc[i].key; break; }
+    pthread_mutex_unlock(&g_iocp_assoc_mu);
+    if (port) iocp_associate(dst, port, key);
+}
+static void iocp_post(iocp_t *p, uint32_t bytes, uint64_t key, uint64_t overlapped)
+{
+    iocp_ent_t *e = malloc(sizeof *e);
+    e->bytes = bytes; e->key = key; e->overlapped = overlapped; e->next = NULL;
+    pthread_mutex_lock(&p->mu);
+    if (p->tail) p->tail->next = e; else p->head = e;
+    p->tail = e;
+    pthread_cond_signal(&p->cv);
+    pthread_mutex_unlock(&p->mu);
+}
+int w64_iocp_post_for_handle(uint64_t h, uint32_t bytes, uint64_t overlapped)
+{
+    iocp_t *port = NULL;
+    uint64_t key = 0;
+    pthread_mutex_lock(&g_iocp_assoc_mu);
+    for (int i = 0; i < g_niocp_assoc; i++)
+        if (g_iocp_assoc[i].file == h) { port = g_iocp_assoc[i].port; key = g_iocp_assoc[i].key; break; }
+    pthread_mutex_unlock(&g_iocp_assoc_mu);
+    if (!port) return 0;
+    iocp_post(port, bytes, key, overlapped);
+    return 1;
 }
 static void CreateIoCompletionPort_(CPU *c)  /* (file, existingPort, key, threads) */
 {
     if (A(1)) {
         iocp_t *p = iocp_of(A(1));
         if (!p) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
-        pthread_mutex_lock(&p->mu);
-        p->assoc_file = A(0);
-        p->assoc_key = A(2);
-        pthread_mutex_unlock(&p->mu);
+        iocp_associate(A(0), p, A(2));
         RET(A(1));
     }
     iocp_t *p = calloc(1, sizeof *p);
     p->magic = IOCP_MAGIC;
     pthread_mutex_init(&p->mu, NULL);
     pthread_cond_init(&p->cv, NULL);
-    p->assoc_file = A(0) == INVALID_HANDLE ? 0 : A(0);
-    p->assoc_key = A(2);
-    RET(w64_handle_new(H_OTHER, p));
+    uint64_t h = w64_handle_new(H_OTHER, p);
+    if (!h) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
+    iocp_associate(A(0), p, A(2));        /* no-op for INVALID_HANDLE_VALUE: port only */
+    RET(h);
 }
 static void PostQueuedCompletionStatus_(CPU *c)  /* (port, bytes, key, overlapped) */
 {
     iocp_t *p = iocp_of(A(0));
     if (!p) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
-    iocp_ent_t *e = malloc(sizeof *e);
-    e->bytes = AU(1); e->key = A(2); e->overlapped = A(3); e->next = NULL;
-    pthread_mutex_lock(&p->mu);
-    if (p->tail) p->tail->next = e; else p->head = e;
-    p->tail = e;
-    pthread_cond_signal(&p->cv);
-    pthread_mutex_unlock(&p->mu);
+    iocp_post(p, AU(1), A(2), A(3));
     RET(1);
 }
-static void GetQueuedCompletionStatus_(CPU *c)   /* (port, &bytes, &key, &overlapped, timeout) */
+/* Dequeue one entry, waiting up to timeout ms (0xFFFFFFFF = infinite).
+ * Returns NULL on timeout. The deadline is computed once, so spurious
+ * wakeups do not extend the wait. */
+static iocp_ent_t *iocp_dequeue(iocp_t *p, uint32_t timeout)
 {
-    iocp_t *p = iocp_of(A(0));
-    if (A(3)) wr64(A(3), 0);
-    if (!p) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
-    uint32_t timeout = AU(4);
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
     if (timeout != 0xFFFFFFFFu) {
@@ -695,11 +758,48 @@ static void GetQueuedCompletionStatus_(CPU *c)   /* (port, &bytes, &key, &overla
         if (!p->head) p->tail = NULL;
     }
     pthread_mutex_unlock(&p->mu);
+    return e;
+}
+static void GetQueuedCompletionStatus_(CPU *c)   /* (port, &bytes, &key, &overlapped, timeout) */
+{
+    iocp_t *p = iocp_of(A(0));
+    if (A(3)) wr64(A(3), 0);
+    if (!p) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
+    iocp_ent_t *e = iocp_dequeue(p, AU(4));
     if (!e) { w64_set_last_error(WAIT_TIMEOUT); RET(0); }
     if (A(1)) wr32(A(1), e->bytes);
     if (A(2)) wr64(A(2), e->key);
     if (A(3)) wr64(A(3), e->overlapped);
     free(e);
+    RET(1);
+}
+static void GetQueuedCompletionStatusEx_(CPU *c)
+{
+    /* (port, OVERLAPPED_ENTRY *entries, count, &removed, timeout, alertable)
+     * OVERLAPPED_ENTRY (32 bytes): lpCompletionKey 0, lpOverlapped 8,
+     * Internal 16, dwNumberOfBytesTransferred 24. Waits for at least one
+     * entry, then drains up to count already-queued entries without
+     * blocking further. Alertable is ignored (no APC queue here). */
+    iocp_t *p = iocp_of(A(0));
+    uint32_t count = AU(2);
+    if (A(3)) wr32(A(3), 0);
+    if (!p) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
+    if (!A(1) || !count) { w64_set_last_error(ERROR_INVALID_PARAMETER); RET(0); }
+    iocp_ent_t *e = iocp_dequeue(p, AU(4));
+    if (!e) { w64_set_last_error(WAIT_TIMEOUT); RET(0); }
+    uint32_t n = 0;
+    while (e) {
+        uint64_t ent = A(1) + 32ull * n;
+        wr64(ent, e->key);
+        wr64(ent + 8, e->overlapped);
+        wr64(ent + 16, e->overlapped ? rd64(e->overlapped) : 0);   /* Internal = NTSTATUS */
+        wr32(ent + 24, e->bytes);
+        wr32(ent + 28, 0);
+        free(e);
+        n++;
+        e = n < count ? iocp_dequeue(p, 0) : NULL;
+    }
+    if (A(3)) wr32(A(3), n);
     RET(1);
 }
 
@@ -1030,8 +1130,9 @@ static void WSARecvFrom_(CPU *c)
     if (ov) {
         wr64(ov, 0);                      /* Internal = STATUS_SUCCESS */
         wr64(ov + 8, (uint64_t)r);        /* InternalHigh = bytes */
-        uint64_t ev = rd64(ov + 24);      /* hEvent */
-        if (ev) call_host(c, "KERNEL32.dll", "SetEvent", ev, 0, 0, 0);
+        uint64_t ev = rd64(ov + 24);      /* hEvent; low bit suppresses signaling */
+        if (ev && !(ev & 1)) call_host(c, "KERNEL32.dll", "SetEvent", ev, 0, 0, 0);
+        w64_iocp_post_for_handle(A(0), (uint32_t)r, ov);
     }
     RET(0);
 }
@@ -1226,6 +1327,7 @@ static const w64_export_t sottr_win32_exports[] = {
     R("KERNEL32.dll", "CreateProcessA", CreateProcessA_),
     R("KERNEL32.dll", "CreateIoCompletionPort", CreateIoCompletionPort_),
     R("KERNEL32.dll", "GetQueuedCompletionStatus", GetQueuedCompletionStatus_),
+    R("KERNEL32.dll", "GetQueuedCompletionStatusEx", GetQueuedCompletionStatusEx_),
     R("KERNEL32.dll", "PostQueuedCompletionStatus", PostQueuedCompletionStatus_),
     R("KERNEL32.dll", "QueueUserWorkItem", QueueUserWorkItem_),
     R("KERNEL32.dll", "ConnectNamedPipe", ConnectNamedPipe_),

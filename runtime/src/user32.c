@@ -29,10 +29,11 @@ static void screen_init(void)
 void w64_user32_set_screen(int w, int h) { screen_init(); g_sw = w; g_sh = h; }
 
 /* ------------------------------------------------------------------ classes + windows */
-typedef struct { uint16_t atom; char name[128]; uint64_t wndproc; int extra; } wclass_t;
+typedef struct { uint16_t atom; char name[128]; uint64_t wndproc; int extra; uint32_t style; } wclass_t;
 typedef struct {
     int used; uint64_t hwnd; wclass_t *cls; uint64_t wndproc, user, id, parent;
     uint32_t style, exstyle, owner_tid; int x, y, w, h, visible, shown_once;
+    char title[128];
     uint8_t extra[256];
 } wnd_t;
 static wclass_t g_cls[64]; static int g_ncls;
@@ -61,7 +62,7 @@ static wclass_t *class_find(uint64_t name, int wide)
     free(n);
     return r;
 }
-static uint16_t class_add(uint64_t name, int wide, uint64_t proc, int extra)
+static uint16_t class_add(uint64_t name, int wide, uint64_t proc, int extra, uint32_t style)
 {
     wclass_t *c = class_find(name, wide);
     if (!c && g_ncls < 64) c = &g_cls[g_ncls++];
@@ -72,16 +73,37 @@ static uint16_t class_add(uint64_t name, int wide, uint64_t proc, int extra)
         free(n);
     }
     c->atom = (uint16_t)(0xC000 + (c - g_cls));
-    c->wndproc = proc; c->extra = extra;
+    c->wndproc = proc; c->extra = extra; c->style = style;
     return c->atom;
 }
 /* WNDCLASSEXW: cbSize 0, style 4, lpfnWndProc 8, cbClsExtra 16, cbWndExtra 20, hInstance 24,
  * hIcon 32, hCursor 40, hbrBackground 48, lpszMenuName 56, lpszClassName 64, hIconSm 72 */
-static void RegisterClassExW_(CPU *c) { uint64_t w = A(0); RET(class_add(rd64(w + 64), 1, rd64(w + 8), (int)rd32(w + 20))); }
-/* WNDCLASSW: style 0, lpfnWndProc 8, cbClsExtra 16, cbWndExtra 20, hInstance 24, hIcon 32, hCursor 40,
+static void RegisterClassExW_(CPU *c) { uint64_t w = A(0); RET(w ? class_add(rd64(w + 64), 1, rd64(w + 8), (int)rd32(w + 20), rd32(w + 4)) : 0); }
+/* WNDCLASSEXA has the same field offsets as WNDCLASSEXW (only the strings are narrow). */
+static void RegisterClassExA_(CPU *c) { uint64_t w = A(0); RET(w ? class_add(rd64(w + 64), 0, rd64(w + 8), (int)rd32(w + 20), rd32(w + 4)) : 0); }
+/* WNDCLASSW/A: style 0, lpfnWndProc 8, cbClsExtra 16, cbWndExtra 20, hInstance 24, hIcon 32, hCursor 40,
  * hbrBackground 48, lpszMenuName 56, lpszClassName 64 */
-static void RegisterClassW_(CPU *c) { uint64_t w = A(0); RET(class_add(rd64(w + 64), 1, rd64(w + 8), (int)rd32(w + 20))); }
+static void RegisterClassW_(CPU *c) { uint64_t w = A(0); RET(w ? class_add(rd64(w + 64), 1, rd64(w + 8), (int)rd32(w + 20), rd32(w)) : 0); }
+static void RegisterClassA_(CPU *c) { uint64_t w = A(0); RET(w ? class_add(rd64(w + 64), 0, rd64(w + 8), (int)rd32(w + 20), rd32(w)) : 0); }
 static void UnregisterClassW_(CPU *c) { RET(1); }
+/* GetClassInfoExA/W(hInstance, class, WNDCLASSEX*) / GetClassInfoA/W(hInstance, class, WNDCLASS*):
+ * both structs share the offsets used here. Report the registered class so a caller probing
+ * "is my class registered / what is its wndproc" does not take a failure path. */
+static void get_class_info(CPU *c, int wide, int ex)
+{
+    wclass_t *cls = class_find(A(1), wide);
+    if (!cls || !A(2)) RET(0);
+    uint64_t w = A(2);
+    wr32(w + (ex ? 4 : 0), cls->style);   /* WNDCLASSEX has cbSize first, WNDCLASS does not */
+    wr64(w + 8, cls->wndproc);
+    wr32(w + 16, 0); wr32(w + 20, (uint32_t)cls->extra);
+    wr64(w + 24, A(0)); wr64(w + 56, 0); wr64(w + 64, A(1));
+    RET(1);
+}
+static void GetClassInfoExW_(CPU *c) { get_class_info(c, 1, 1); }
+static void GetClassInfoExA_(CPU *c) { get_class_info(c, 0, 1); }
+static void GetClassInfoW_(CPU *c) { get_class_info(c, 1, 0); }
+static void GetClassInfoA_(CPU *c) { get_class_info(c, 0, 0); }
 
 static uint64_t call_proc(CPU *c, wnd_t *w, uint32_t msg, uint64_t wp, uint64_t lp)
 {
@@ -93,14 +115,34 @@ static void send_size(CPU *c, wnd_t *w)
     call_proc(c, w, 0x0005 /* WM_SIZE */, 0, ((uint64_t)(uint16_t)w->h << 16) | (uint16_t)w->w);
 }
 
-/* CreateWindowExW(exstyle, class, name, style, x, y, w, h, parent, menu, inst, param) */
+/* shown_once doubles as "currently activated": cleared on hide so a later show re-activates. */
+static void activate_window(CPU *c, wnd_t *w)
+{
+    if (!w || w->shown_once) return;
+    w->shown_once = 1;
+    w->visible = 1;
+    g_focus = w->hwnd;
+    w64_log("[user32] activate %#llx (%dx%d)", (unsigned long long)w->hwnd, w->w, w->h);
+    call_proc(c, w, 0x0018 /* WM_SHOWWINDOW */, 1, 0);
+    send_size(c, w);
+    call_proc(c, w, 0x001C /* WM_ACTIVATEAPP */, 1, 0);
+    call_proc(c, w, 0x0006 /* WM_ACTIVATE */, 1 /* WA_ACTIVE */, 0);
+    call_proc(c, w, 0x0007 /* WM_SETFOCUS */, 0, 0);
+}
+static void hide_window(CPU *c, wnd_t *w)
+{
+    int was = w->visible;
+    w->visible = 0; w->shown_once = 0;
+    if (was) call_proc(c, w, 0x0018 /* WM_SHOWWINDOW */, 0, 0);
+}
+/* CreateWindowExW/A(exstyle, class, name, style, x, y, w, h, parent, menu, inst, param) */
 void w64_user32_script_start(void);
-static void CreateWindowExW_(CPU *c)
+static void create_window(CPU *c, int wide)
 {
     w64_user32_script_start();
     screen_init();
     uint32_t exs = AU(0), style = AU(3);
-    wclass_t *cls = class_find(A(1), 1);
+    wclass_t *cls = class_find(A(1), wide);
     int x = AI(4), y = AI(5), w = AI(6), h = AI(7);
     uint64_t parent = w64_arg(c, 8), menu = w64_arg(c, 9), param = w64_arg(c, 11);
     pthread_mutex_lock(&g_wmu2);
@@ -120,9 +162,14 @@ static void CreateWindowExW_(CPU *c)
     if (!parent && (w > g_sw || h > g_sh)) { w = g_sw; h = g_sh; }
     wn->x = x; wn->y = y; wn->w = w; wn->h = h;
     pthread_mutex_unlock(&g_wmu2);
-    char *cn = A(1) >= 0x10000 ? w16_to_utf8(AW(1), -1) : strdup("#atom");
-    w64_log("[user32] CreateWindowExW %s %dx%d style %#x -> %#llx", cn, w, h, style, (unsigned long long)wn->hwnd);
+    char *cn = A(1) >= 0x10000 ? (wide ? w16_to_utf8(AW(1), -1) : strdup(AS(1))) : strdup("#atom");
+    w64_log("[user32] CreateWindowEx%s %s %dx%d style %#x -> %#llx", wide ? "W" : "A", cn, w, h, style, (unsigned long long)wn->hwnd);
     free(cn);
+    if (A(2)) {
+        char *t = wide ? w16_to_utf8(AW(2), -1) : strdup(AS(2));
+        snprintf(wn->title, sizeof wn->title, "%s", t);
+        free(t);
+    }
     /* CREATESTRUCTW: lpCreateParams 0, hInstance 8, hMenu 16, hwndParent 24, cy 32, cx 36, y 40, x 44,
      * style 48, lpszName 56, lpszClass 64, dwExStyle 72 */
     uint8_t *cs = calloc(1, 80);
@@ -134,9 +181,17 @@ static void CreateWindowExW_(CPU *c)
     call_proc(c, wn, 0x0081 /* WM_NCCREATE */, 0, (uint64_t)(uintptr_t)cs);
     call_proc(c, wn, 0x0001 /* WM_CREATE */, 0, (uint64_t)(uintptr_t)cs);
     free(cs);
-    if (style & 0x10000000 /* WS_VISIBLE */) { wn->visible = 1; send_size(c, wn); }
+    /* WS_VISIBLE: the game may never call ShowWindow, so deliver the show/activate/focus
+     * sequence now (top-level) instead of leaving it waiting for WM_ACTIVATE/WM_SETFOCUS.
+     * Children only get WM_SHOWWINDOW + WM_SIZE; they must not steal activation. */
+    if (style & 0x10000000 /* WS_VISIBLE */) {
+        if (!parent) activate_window(c, wn);
+        else { wn->visible = 1; call_proc(c, wn, 0x0018 /* WM_SHOWWINDOW */, 1, 0); send_size(c, wn); }
+    }
     RET(hwnd);
 }
+static void CreateWindowExW_(CPU *c) { create_window(c, 1); }
+static void CreateWindowExA_(CPU *c) { create_window(c, 0); }
 static void DestroyWindow_(CPU *c)
 {
     wnd_t *w = wnd(A(0));
@@ -156,27 +211,14 @@ static void DefWindowProcW_(CPU *c)
     }
     RET(0);
 }
-static void activate_window(CPU *c, wnd_t *w)
-{
-    if (!w || w->shown_once) return;
-    w->shown_once = 1;
-    w->visible = 1;
-    g_focus = w->hwnd;
-    w64_log("[user32] activate %#llx (%dx%d)", (unsigned long long)w->hwnd, w->w, w->h);
-    call_proc(c, w, 0x0018 /* WM_SHOWWINDOW */, 1, 0);
-    send_size(c, w);
-    call_proc(c, w, 0x001C /* WM_ACTIVATEAPP */, 1, 0);
-    call_proc(c, w, 0x0006 /* WM_ACTIVATE */, 1 /* WA_ACTIVE */, 0);
-    call_proc(c, w, 0x0007 /* WM_SETFOCUS */, 0, 0);
-}
 static void ShowWindow_(CPU *c)
 {
     wnd_t *w = wnd(A(0));
     if (!w) RET(0);
     int was = w->visible, cmd = AI(1);
-    w->visible = cmd != 0;
     w64_log("[user32] ShowWindow(%#llx, %d)", (unsigned long long)w->hwnd, cmd);
-    if (w->visible) activate_window(c, w);
+    if (cmd != 0) activate_window(c, w);
+    else hide_window(c, w);
     RET(was);
 }
 static void UpdateWindow_(CPU *c) { RET(wnd(A(0)) != NULL); }
@@ -197,7 +239,7 @@ static void SetWindowPos_(CPU *c)
     uint32_t fl = (uint32_t)w64_arg(c, 6);
     set_pos(c, w, AI(2), AI(3), (int)w64_arg(c, 4), (int)w64_arg(c, 5), !(fl & 2), !(fl & 1));
     if (fl & 0x40) activate_window(c, w);
-    if (fl & 0x80) w->visible = 0;
+    if (fl & 0x80) hide_window(c, w);
     RET(1);
 }
 static void MoveWindow_(CPU *c)
@@ -426,6 +468,7 @@ static void put_msg(uint64_t p, const qmsg_t *m)
 static void PeekMessageW_(CPU *c)
 {
     qmsg_t m;
+    if (!A(0)) RET(0);
     if (!q_take(&m, A(1), AU(2), AU(3), (int)(w64_arg(c, 4) & 1))) RET(0);
     put_msg(A(0), &m);
     RET(1);
@@ -451,10 +494,23 @@ static void GetMessageW_(CPU *c)
         pthread_cond_timedwait(&g_qcv, &g_qmu, &ts);
         pthread_mutex_unlock(&g_qmu);
     }
-    put_msg(A(0), &m);
-    RET(m.msg != 0x0012);
+    if (A(0)) put_msg(A(0), &m);
+    /* Never -1: 0 on WM_QUIT, nonzero otherwise. A -1 (real Win32's error return) makes
+     * `while (GetMessage(...) > 0)` and `!= 0` loops diverge; 0 is the safe quit signal. */
+    RET(m.msg == 0x0012 /* WM_QUIT */ ? 0 : 1);
 }
-static void TranslateMessage_(CPU *c) { RET(0); }
+static int translate_vk_char(int vk);   /* below, with the keyboard layout tables */
+static void TranslateMessage_(CPU *c)
+{
+    uint64_t p = A(0);
+    if (!p) RET(0);
+    uint32_t msg = rd32(p + 8);
+    if (msg != 0x0100 /* WM_KEYDOWN */ && msg != 0x0104 /* WM_SYSKEYDOWN */) RET(0);
+    int ch = translate_vk_char((int)rd64(p + 16));
+    if (!ch) RET(0);
+    q_post(rd64(p), msg == 0x0104 ? 0x0106 /* WM_SYSCHAR */ : 0x0102 /* WM_CHAR */, (uint64_t)ch, rd64(p + 24));
+    RET(1);
+}
 static int input_log(void) { static int v = -1; if (v < 0) v = getenv("W64_INPUT_LOG") != NULL; return v; }
 static void DispatchMessageW_(CPU *c)
 {
@@ -558,14 +614,40 @@ static void SetParent_(CPU *c)
     RET(old);
 }
 static void SetWindowPlacement_(CPU *c) { RET(1); }
+/* The affirmative answer for the button set asked for: returning IDOK to an MB_YESNO box
+ * (or 0, the failure return) sends callers down their cancel/error path. */
+static int msgbox_answer(uint32_t type)
+{
+    switch (type & 0xF) {
+    case 0x4: case 0x3: return 6;    /* MB_YESNO / MB_YESNOCANCEL -> IDYES */
+    case 0x5: return 4;              /* MB_RETRYCANCEL -> IDRETRY */
+    case 0x2: return 5;              /* MB_ABORTRETRYIGNORE -> IDIGNORE */
+    case 0x6: return 11;             /* MB_CANCELTRYCONTINUE -> IDCONTINUE */
+    default: return 1;               /* MB_OK / MB_OKCANCEL -> IDOK */
+    }
+}
 static void MessageBoxW_(CPU *c)
 {
     char *msg = A(1) ? w16_to_utf8(AW(1), -1) : strdup("");
     char *cap = A(2) ? w16_to_utf8(AW(2), -1) : strdup("");
     w64_log("[user32] MessageBoxW(%s): %s", cap, msg);
     free(msg); free(cap);
-    RET(1); /* IDOK */
+    RET(msgbox_answer(AU(3)));
 }
+static void MessageBoxExW_(CPU *c) { MessageBoxW_(c); }   /* + wLanguageId, ignored */
+/* MSGBOXPARAMS A/W: cbSize 0, hwndOwner 8, hInstance 16, lpszText 24, lpszCaption 32, dwStyle 40 */
+static void message_box_indirect(CPU *c, int wide)
+{
+    uint64_t p = A(0);
+    if (!p) RET(1);
+    char *msg = rd64(p + 24) ? (wide ? w16_to_utf8((const uint16_t *)(uintptr_t)rd64(p + 24), -1)
+                                     : strdup((const char *)(uintptr_t)rd64(p + 24))) : strdup("");
+    w64_log("[user32] MessageBoxIndirect%s: %s", wide ? "W" : "A", msg);
+    free(msg);
+    RET(msgbox_answer(rd32(p + 40)));
+}
+static void MessageBoxIndirectW_(CPU *c) { message_box_indirect(c, 1); }
+static void MessageBoxIndirectA_(CPU *c) { message_box_indirect(c, 0); }
 static void wsprintfW_(CPU *c)
 {
     uint16_t *out = (uint16_t *)AP(0);
@@ -840,6 +922,10 @@ static int vk_char(int vk, int shift)
     }
     return 0;
 }
+static int translate_vk_char(int vk)
+{
+    return vk_char(vk, (g_keys[0x10] | g_keys[0xA0] | g_keys[0xA1]) & 0x80);
+}
 static void MapVirtualKeyW_(CPU *c)
 {
     uint32_t code = AU(0), type = AU(1);
@@ -1067,11 +1153,77 @@ static void GetPointerInfo_(CPU *c)
     RET(1);
 }
 
+static void GetWindowTextA_(CPU *c)
+{
+    wnd_t *w = wnd(A(0));
+    if (!A(1) || AI(2) < 1) RET(0);
+    int n = snprintf((char *)AP(1), (size_t)AI(2), "%s", w ? w->title : "");
+    RET(n < AI(2) ? n : AI(2) - 1);
+}
+static void GetWindowTextLengthA_(CPU *c) { wnd_t *w = wnd(A(0)); RET(w ? (int)strlen(w->title) : 0); }
+static void SetWindowTextW2_(CPU *c)
+{
+    wnd_t *w = wnd(A(0));
+    if (w && A(1)) { char *t = w16_to_utf8(AW(1), -1); snprintf(w->title, sizeof w->title, "%s", t); free(t); }
+    RET(1);
+}
+static void wsprintfA_(CPU *c)
+{
+    char buf[2048];
+    w64_va va = { c, 2, 0 };
+    int n = w64_vformat(buf, sizeof buf, A(1) ? AS(1) : "", &va);
+    if (A(0)) memcpy(AP(0), buf, strlen(buf) + 1);
+    RET(n);
+}
+static void GetKeyboardLayoutNameA_(CPU *c) { if (A(0)) strcpy((char *)AP(0), "00000409"); RET(1); }
+static void GetKeyNameTextA_(CPU *c)
+{
+    uint32_t lp = AU(0);
+    const char *n = key_name((uint16_t)((lp >> 16) & 0xFF), (lp >> 24) & 1);
+    if (!A(1) || AI(2) < 1) RET(0);
+    int r = snprintf((char *)AP(1), (size_t)AI(2), "%s", n);
+    RET(r < AI(2) ? r : AI(2) - 1);
+}
+static void SetWindowsHookEx_(CPU *c) { RET(0x484F4F4Bull); }   /* fake hook handle, never called back */
+static void ChangeDisplaySettingsA_(CPU *c) { RET(0); }          /* DISP_CHANGE_SUCCESSFUL */
+static void ChildWindowFromPoint_(CPU *c) { RET(A(0)); }
+static void GetAncestor_(CPU *c) { wnd_t *w = wnd(A(0)); RET(w && w->parent ? w->parent : A(0)); }
+static void GetQueueStatus_(CPU *c)
+{
+    uint32_t mask = AU(0) & 0xFFFF;
+    RET(q_has_for((uint32_t)w64_thread_id()) ? (mask << 16) | mask : 0);
+}
+static void GetMessagePos_(CPU *c) { RET(((uint32_t)(uint16_t)g_my << 16) | (uint16_t)g_mx); }
+static void GetMessageTime_(CPU *c) { RET(now_ms()); }
+static void SendNotifyMessage_(CPU *c) { q_post(A(0), AU(1), A(2), A(3)); RET(1); }
+static void SetClassLongPtrA_(CPU *c)
+{
+    wnd_t *w = wnd(A(0));
+    if (!w) RET(0);
+    if (AI(1) == -24 /* GCLP_WNDPROC */) {
+        uint64_t old = w->wndproc;
+        w->wndproc = A(2);
+        if (w->cls) w->cls->wndproc = A(2);
+        RET(old);
+    }
+    RET(0);
+}
+static void GetClassLongPtrA_(CPU *c)
+{
+    wnd_t *w = wnd(A(0));
+    RET(w && AI(1) == -24 ? w->wndproc : 0);
+}
+
 static const w64_export_t user32_exports[] = {
     { "USER32.dll", "RegisterClassExW", RegisterClassExW_ }, { "USER32.dll", "RegisterClassW", RegisterClassW_ },
-    { "USER32.dll", "UnregisterClassW", UnregisterClassW_ },
-    { "USER32.dll", "CreateWindowExW", CreateWindowExW_ }, { "USER32.dll", "DestroyWindow", DestroyWindow_ },
-    { "USER32.dll", "DefWindowProcW", DefWindowProcW_ }, { "USER32.dll", "ShowWindow", ShowWindow_ },
+    { "USER32.dll", "RegisterClassExA", RegisterClassExA_ }, { "USER32.dll", "RegisterClassA", RegisterClassA_ },
+    { "USER32.dll", "UnregisterClassW", UnregisterClassW_ }, { "USER32.dll", "UnregisterClassA", UnregisterClassW_ },
+    { "USER32.dll", "GetClassInfoExW", GetClassInfoExW_ }, { "USER32.dll", "GetClassInfoExA", GetClassInfoExA_ },
+    { "USER32.dll", "GetClassInfoW", GetClassInfoW_ }, { "USER32.dll", "GetClassInfoA", GetClassInfoA_ },
+    { "USER32.dll", "CreateWindowExW", CreateWindowExW_ }, { "USER32.dll", "CreateWindowExA", CreateWindowExA_ },
+    { "USER32.dll", "DestroyWindow", DestroyWindow_ },
+    { "USER32.dll", "DefWindowProcW", DefWindowProcW_ }, { "USER32.dll", "DefWindowProcA", DefWindowProcW_ },
+    { "USER32.dll", "ShowWindow", ShowWindow_ },
     { "USER32.dll", "UpdateWindow", UpdateWindow_ }, { "USER32.dll", "SetWindowPos", SetWindowPos_ },
     { "USER32.dll", "MoveWindow", MoveWindow_ }, { "USER32.dll", "GetClientRect", GetClientRect_ },
     { "USER32.dll", "GetWindowRect", GetWindowRect_ }, { "USER32.dll", "AdjustWindowRectEx", AdjustWindowRectEx_ },
@@ -1092,7 +1244,11 @@ static const w64_export_t user32_exports[] = {
     { "USER32.dll", "PeekMessageW", PeekMessageW_ }, { "USER32.dll", "PeekMessageA", PeekMessageW_ },
     { "USER32.dll", "GetMessageW", GetMessageW_ }, { "USER32.dll", "GetMessageA", GetMessageW_ }, { "USER32.dll", "TranslateMessage", TranslateMessage_ },
     { "USER32.dll", "DispatchMessageW", DispatchMessageW_ }, { "USER32.dll", "DispatchMessageA", DispatchMessageW_ }, { "USER32.dll", "SendMessageW", SendMessageW_ }, { "USER32.dll", "SendMessageA", SendMessageW_ },
-    { "USER32.dll", "SendMessageTimeoutA", SendMessageTimeoutA_ }, { "USER32.dll", "PostMessageW", PostMessageW_ }, { "USER32.dll", "PostMessageA", PostMessageW_ },
+    { "USER32.dll", "SendMessageTimeoutA", SendMessageTimeoutA_ }, { "USER32.dll", "SendMessageTimeoutW", SendMessageTimeoutA_ },
+    { "USER32.dll", "SendNotifyMessageA", SendNotifyMessage_ }, { "USER32.dll", "SendNotifyMessageW", SendNotifyMessage_ },
+    { "USER32.dll", "GetQueueStatus", GetQueueStatus_ }, { "USER32.dll", "InSendMessage", ret0 },
+    { "USER32.dll", "GetMessagePos", GetMessagePos_ }, { "USER32.dll", "GetMessageTime", GetMessageTime_ },
+    { "USER32.dll", "ReplyMessage", ret1 }, { "USER32.dll", "AttachThreadInput", ret1 }, { "USER32.dll", "PostMessageW", PostMessageW_ }, { "USER32.dll", "PostMessageA", PostMessageW_ },
     { "USER32.dll", "PostQuitMessage", PostQuitMessage_ }, { "USER32.dll", "MsgWaitForMultipleObjects", MsgWaitForMultipleObjects_ }, { "USER32.dll", "MsgWaitForMultipleObjectsEx", MsgWaitForMultipleObjectsEx_ },
     { "USER32.dll", "SetTimer", SetTimer_ }, { "USER32.dll", "KillTimer", KillTimer_ },
     { "USER32.dll", "GetMessageExtraInfo", GetMessageExtraInfo_ },
@@ -1102,16 +1258,26 @@ static const w64_export_t user32_exports[] = {
     { "USER32.dll", "GetMonitorInfoW", GetMonitorInfoW_ }, { "USER32.dll", "GetMonitorInfoA", GetMonitorInfoA_ },
     { "USER32.dll", "EnumDisplayMonitors", EnumDisplayMonitors_ },
     { "USER32.dll", "EnumDisplaySettingsW", EnumDisplaySettingsW_ }, { "USER32.dll", "EnumDisplaySettingsA", EnumDisplaySettingsA_ },
+    { "USER32.dll", "EnumDisplaySettingsExW", EnumDisplaySettingsW_ }, { "USER32.dll", "EnumDisplaySettingsExA", EnumDisplaySettingsA_ },
     { "USER32.dll", "EnumDisplayDevicesA", EnumDisplayDevicesA_ }, { "USER32.dll", "EnumDisplayDevicesW", EnumDisplayDevicesW_ },
     { "USER32.dll", "IntersectRect", IntersectRect_ }, { "USER32.dll", "MapWindowPoints", MapWindowPoints_ },
     { "USER32.dll", "SetParent", SetParent_ }, { "USER32.dll", "SetWindowPlacement", SetWindowPlacement_ },
     { "USER32.dll", "BringWindowToTop", ret1 }, { "USER32.dll", "GetLayeredWindowAttributes", ret0 },
-    { "USER32.dll", "IsDialogMessageW", ret0 }, { "USER32.dll", "CreateDialogParamW", ret0 },
+    { "USER32.dll", "IsDialogMessageW", ret0 }, { "USER32.dll", "IsDialogMessageA", ret0 },
+    { "USER32.dll", "CreateDialogParamW", ret0 }, { "USER32.dll", "CreateDialogParamA", ret0 },
     { "USER32.dll", "GetDlgItem", ret0 }, { "USER32.dll", "GetDlgItemTextW", ret0 }, { "USER32.dll", "DrawTextW", ret0 },
-    { "USER32.dll", "SetWindowsHookExW", ret0 }, { "USER32.dll", "UnhookWindowsHookEx", ret1 }, { "USER32.dll", "CallNextHookEx", ret0 },
+    { "USER32.dll", "SetWindowsHookExW", SetWindowsHookEx_ }, { "USER32.dll", "SetWindowsHookExA", SetWindowsHookEx_ }, { "USER32.dll", "UnhookWindowsHookEx", ret1 }, { "USER32.dll", "CallNextHookEx", ret0 },
     { "USER32.dll", "FindWindowA", ret0 }, { "USER32.dll", "FindWindowExA", ret0 },
     { "USER32.dll", "PostThreadMessageW", PostThreadMessageW_ }, { "USER32.dll", "PostThreadMessageA", PostThreadMessageW_ }, { "USER32.dll", "keybd_event", ret0 },
-    { "USER32.dll", "MessageBoxW", MessageBoxW_ }, { "USER32.dll", "wsprintfW", wsprintfW_ },
+    { "USER32.dll", "MessageBoxW", MessageBoxW_ }, { "USER32.dll", "MessageBoxExW", MessageBoxExW_ },
+    { "USER32.dll", "MessageBoxIndirectW", MessageBoxIndirectW_ }, { "USER32.dll", "MessageBoxIndirectA", MessageBoxIndirectA_ },
+    { "USER32.dll", "wsprintfW", wsprintfW_ }, { "USER32.dll", "wsprintfA", wsprintfA_ },
+    { "USER32.dll", "GetWindowTextA", GetWindowTextA_ }, { "USER32.dll", "GetWindowTextLengthA", GetWindowTextLengthA_ },
+    { "USER32.dll", "GetKeyboardLayoutNameA", GetKeyboardLayoutNameA_ }, { "USER32.dll", "GetKeyNameTextA", GetKeyNameTextA_ },
+    { "USER32.dll", "SetClassLongPtrA", SetClassLongPtrA_ }, { "USER32.dll", "GetClassLongPtrA", GetClassLongPtrA_ },
+    { "USER32.dll", "ChildWindowFromPoint", ChildWindowFromPoint_ }, { "USER32.dll", "GetAncestor", GetAncestor_ },
+    { "USER32.dll", "ChangeDisplaySettingsA", ChangeDisplaySettingsA_ }, { "USER32.dll", "ChangeDisplaySettingsExA", ChangeDisplaySettingsA_ },
+    { "USER32.dll", "GetSystemMetricsForDpi", GetSystemMetrics_ },
     { "USER32.dll", "LoadCursorW", LoadIconOrCursor_ }, { "USER32.dll", "GetRawInputDeviceInfoA", GetRawInputDeviceInfoA_ },
     { "USER32.dll", "GetDisplayConfigBufferSizes", GetDisplayConfigBufferSizes_ }, { "USER32.dll", "QueryDisplayConfig", QueryDisplayConfig_ },
     { "USER32.dll", "DisplayConfigGetDeviceInfo", DisplayConfigGetDeviceInfo_ },
@@ -1130,6 +1296,7 @@ static const w64_export_t user32_exports[] = {
     { "USER32.dll", "DestroyCursor", ret1 }, { "USER32.dll", "DestroyIcon", ret1 },
     { "USER32.dll", "LoadCursorA", LoadIconOrCursor_ }, { "USER32.dll", "LoadIconA", LoadIconOrCursor_ },
     { "USER32.dll", "LoadIconW", LoadIconOrCursor_ }, { "USER32.dll", "LoadImageW", LoadIconOrCursor_ },
+    { "USER32.dll", "LoadImageA", LoadIconOrCursor_ }, { "USER32.dll", "LoadBitmapA", LoadIconOrCursor_ },
     { "USER32.dll", "GetKeyboardLayout", GetKeyboardLayout_ }, { "USER32.dll", "GetKeyboardLayoutNameW", GetKeyboardLayoutNameW_ },
     { "USER32.dll", "MapVirtualKeyW", MapVirtualKeyW_ }, { "USER32.dll", "MapVirtualKeyA", MapVirtualKeyW_ },
     { "USER32.dll", "MapVirtualKeyExA", MapVirtualKeyW_ }, { "USER32.dll", "ToUnicode", ToUnicode_ },
@@ -1139,11 +1306,11 @@ static const w64_export_t user32_exports[] = {
     { "USER32.dll", "GetRawInputBuffer", GetRawInputBuffer_ }, { "USER32.dll", "GetRawInputDeviceList", GetRawInputDeviceList_ },
     { "USER32.dll", "GetRawInputDeviceInfoW", GetRawInputDeviceInfoW_ },
     { "USER32.dll", "GetDC", GetDC_ }, { "USER32.dll", "ReleaseDC", ret1 }, { "USER32.dll", "ValidateRect", ret1 },
-    { "USER32.dll", "SetWindowTextW", ret1 }, { "USER32.dll", "GetDoubleClickTime", GetDoubleClickTime_ },
+    { "USER32.dll", "SetWindowTextW", SetWindowTextW2_ }, { "USER32.dll", "GetDoubleClickTime", GetDoubleClickTime_ },
     { "USER32.dll", "GetCaretBlinkTime", GetCaretBlinkTime_ }, { "USER32.dll", "DragDetect", ret0 },
     { "USER32.dll", "GetThreadDesktop", GetThreadDesktop_ }, { "USER32.dll", "GetUserObjectInformationA", ret0 },
-    { "USER32.dll", "RegisterDeviceNotificationW", RegisterDeviceNotificationW_ }, { "USER32.dll", "UnregisterDeviceNotification", ret1 },
-    { "USER32.dll", "DialogBoxParamW", DialogBoxParamW_ }, { "USER32.dll", "EndDialog", ret1 },
+    { "USER32.dll", "RegisterDeviceNotificationW", RegisterDeviceNotificationW_ }, { "USER32.dll", "RegisterDeviceNotificationA", RegisterDeviceNotificationW_ }, { "USER32.dll", "UnregisterDeviceNotification", ret1 },
+    { "USER32.dll", "DialogBoxParamW", DialogBoxParamW_ }, { "USER32.dll", "DialogBoxParamA", DialogBoxParamW_ }, { "USER32.dll", "EndDialog", ret1 },
     { "USER32.dll", "SendDlgItemMessageW", ret0 }, { "USER32.dll", "SetDlgItemTextA", ret1 }, { "USER32.dll", "SetDlgItemTextW", ret1 },
     { "USER32.dll", "OpenClipboard", ret0 }, { "USER32.dll", "CloseClipboard", ret1 }, { "USER32.dll", "EmptyClipboard", ret0 },
     { "USER32.dll", "GetClipboardData", ret0 }, { "USER32.dll", "SetClipboardData", ret0 }, { "USER32.dll", "IsClipboardFormatAvailable", ret0 },

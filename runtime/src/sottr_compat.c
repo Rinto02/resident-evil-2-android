@@ -5,11 +5,13 @@
  * (38 MiB, 88,490 .pdata functions, 1,005 imports + 15 delay imports).
  * Offline/failure semantics only: EOS, NVIDIA Highlights/Ansel, XeSS,
  * Tobii and Bink report unavailable so the game takes its offline /
- * no-movie paths. These are NOT implementations; Bink video decode and
- * EOS async callbacks remain open work (see SOTTR-ADAPTATION.md).
+ * no-movie paths. These are NOT implementations; Bink video decode
+ * remains open work (see SOTTR-ADAPTATION.md). EOS async calls queue a
+ * failure completion delivered from EOS_Platform_Tick, like the real SDK.
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,15 +24,73 @@ static void ret_void_(CPU *c) { RETV(); }
 static void ret_one_(CPU *c) { RET(1); }
 
 /* ---- EOSSDK-Win64-Shipping.dll: offline stub ----
- * EOS_EResult: 0 = EOS_Success, 10 = EOS_InvalidParameters (used as the
- * generic "not configured" failure; exact code is unverified against the
- * game). Async Query/Login calls never invoke their completion callback. */
+ * EOS_EResult: 0 = EOS_Success, 1 = EOS_NoConnection, 10 =
+ * EOS_InvalidParameters (generic "not configured" failure; exact codes
+ * unverified against the game), 16 = EOS_NoChange. */
 static void eos_ok_(CPU *c) { RET(0); }
 static void eos_init_(CPU *c) { w64_log("[sottr] EOS_Initialize -> failure (offline, no platform)"); RET(10); }
 static void eos_create_(CPU *c) { w64_log("[sottr] EOS_Platform_Create -> NULL"); RET(0); }
 static void eos_fail_(CPU *c) { RET(10); }
-static void eos_async_void_(CPU *c) { RETV(); }
 static void eos_tostring_(CPU *c) { static const char *s = "EOS_NotConfigured"; RET((uintptr_t)s); }
+/* EOS_Success here means "restart via the Epic launcher, exit now";
+ * EOS_NoChange means "already launched correctly, keep running". */
+static void eos_no_restart_(CPU *c) { RET(16); }
+
+/* Async completions: every EOS async entry registered below has the shape
+ * (handle, options, clientData, completionDelegate) and its callback-info
+ * struct starts { EOS_EResult ResultCode; void *ClientData; ... }. Queue a
+ * failure completion and deliver it from EOS_Platform_Tick (the real SDK
+ * never calls back synchronously), so a game waiting on the callback with
+ * EOS enabled cannot hang forever. The rest of the info struct is zeroed,
+ * which is the correct empty value for the id/count fields that follow. */
+#define EOS_MAX_PENDING 64
+static struct { uint64_t cb, client; } g_eos_pending[EOS_MAX_PENDING];
+static int g_eos_npending;
+static pthread_mutex_t g_eos_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void eos_fire(CPU *c, uint64_t cb, uint64_t client)
+{
+    uint8_t info[128];
+    memset(info, 0, sizeof info);
+    uint32_t result = 1; /* EOS_NoConnection */
+    memcpy(info, &result, 4);
+    memcpy(info + 8, &client, 8);
+    w64_call(c, cb, 1, (uint64_t)(uintptr_t)info);
+}
+static void eos_async_void_(CPU *c)
+{
+    uint64_t client = A(2), cb = A(3);
+    if (cb < 0x10000) RETV(); /* no delegate: nothing to complete */
+    pthread_mutex_lock(&g_eos_mu);
+    if (g_eos_npending < EOS_MAX_PENDING) {
+        g_eos_pending[g_eos_npending].cb = cb;
+        g_eos_pending[g_eos_npending].client = client;
+        g_eos_npending++;
+        pthread_mutex_unlock(&g_eos_mu);
+        RETV();
+    }
+    pthread_mutex_unlock(&g_eos_mu);
+    w64_log("[sottr] EOS async queue full, completing inline");
+    eos_fire(c, cb, client);
+    RETV();
+}
+static void eos_tick_(CPU *c)
+{
+    for (int guard = 0; guard < EOS_MAX_PENDING * 4; guard++) { /* retry-queuing callbacks wait for the next Tick */
+        pthread_mutex_lock(&g_eos_mu);
+        if (!g_eos_npending) { pthread_mutex_unlock(&g_eos_mu); break; }
+        uint64_t cb = g_eos_pending[0].cb, client = g_eos_pending[0].client;
+        memmove(&g_eos_pending[0], &g_eos_pending[1],
+                sizeof g_eos_pending[0] * (size_t)(--g_eos_npending));
+        pthread_mutex_unlock(&g_eos_mu);
+        eos_fire(c, cb, client); /* may queue more; loop drains those too */
+    }
+    RETV();
+}
+/* EOS_Lobby_CreateLobbySearch(handle, options, outHandle*) is synchronous,
+ * not async: fail it and clear the out handle instead of queueing a
+ * "callback" at whatever pointer happens to be in the 4th slot. */
+static void eos_create_lobby_search_(CPU *c) { if (A(2)) wr64(A(2), 0); RET(10); }
 
 /* ---- bink2w64.dll: no decoder yet; BinkOpen fails, movies are skipped ---- */
 static void bink_open_(CPU *c) { w64_log("[sottr] BinkOpen stubbed (no Bink decoder)"); RET(0); }
@@ -48,7 +108,7 @@ static const w64_export_t sottr_compat_exports[] = {
     R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_GetUserInfoInterface", ret_null_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_GetLobbyInterface", ret_null_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_GetFriendsInterface", ret_null_),
-    R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_Tick", ret_void_),
+    R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_Tick", eos_tick_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Achievements_PlayerAchievement_Release", ret_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_Release", ret_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_Create", eos_create_),
@@ -61,7 +121,7 @@ static const w64_export_t sottr_compat_exports[] = {
     R("EOSSDK-Win64-Shipping.dll", "EOS_EResult_ToString", eos_tostring_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_GetStatsInterface", ret_null_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_GetLeaderboardsInterface", ret_null_),
-    R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_CheckForLauncherAndRestart", eos_ok_),
+    R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_CheckForLauncherAndRestart", eos_no_restart_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Achievements_QueryPlayerAchievements", eos_async_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Achievements_UnlockAchievements", eos_async_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Achievements_AddNotifyAchievementsUnlockedV2", ret_zero_),
@@ -117,7 +177,7 @@ static const w64_export_t sottr_compat_exports[] = {
     R("EOSSDK-Win64-Shipping.dll", "EOS_Lobby_CopyLobbyDetailsHandleByInviteId", ret_null_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Lobby_RemoveNotifyLobbyInviteAccepted", ret_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Lobby_AddNotifyLobbyInviteAccepted", ret_zero_),
-    R("EOSSDK-Win64-Shipping.dll", "EOS_Lobby_CreateLobbySearch", eos_async_void_),
+    R("EOSSDK-Win64-Shipping.dll", "EOS_Lobby_CreateLobbySearch", eos_create_lobby_search_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Lobby_SendInvite", eos_async_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Lobby_RemoveNotifyLobbyMemberStatusReceived", ret_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Lobby_AddNotifyLobbyMemberStatusReceived", ret_zero_),

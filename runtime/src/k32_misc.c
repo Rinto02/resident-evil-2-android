@@ -29,8 +29,23 @@ static const char *g_hostmods[] = {
     "xaudio2_9redist.dll", "xaudio2_9.dll", "x3daudio1_7.dll", "xapofx1_5.dll",
     "libvorbis_64.dll", "libvorbisfile_64.dll", "libogg_64.dll",
     "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "tbbmalloc.dll",
-    "uxtheme.dll", "psapi.dll", "opengl32.dll", "dsound.dll", NULL
+    "uxtheme.dll", "psapi.dll", "opengl32.dll", "dsound.dll",
+    /* SOTTR optional/third-party DLLs: LoadLibrary must succeed so the game
+     * reaches the registered stubs (sottr_compat.c / re2_compat.c / xinput.c)
+     * or a clean GetProcAddress NULL for truly absent ones (nvapi64, GFSDK_*).
+     * version.dll, xinput1_3/9_1_0 and xaudio2_9 are already above. */
+    "bink2w64.dll", "eossdk-win64-shipping.dll", "gfesdk.dll", "anselsdk64.dll",
+    "libxess.dll", "tobii_gameintegration_x64.dll", "amd_ags_x64.dll",
+    "d3dcompiler_43.dll", "d3dcompiler_47.dll",
+    "xaudio2_7.dll", "xaudio2_8.dll", "nvapi64.dll",
+    "xinput1_1.dll", "xinput1_2.dll", NULL
 };
+/* GFSDK_* is a family (GFSDK_Aftermath_Lib.x64, GFSDK_SSAO.win64, ...), not one
+ * name: allocate a stable host handle per distinct name on first sight. */
+#define HOSTMOD_COUNT ((int)(sizeof g_hostmods / sizeof g_hostmods[0] - 1))
+static char g_dynmods[32][128];
+static int g_ndynmods;
+static pthread_mutex_t g_dynmod_mu = PTHREAD_MUTEX_INITIALIZER;
 #define MOD_BASE 0x00007FF700000000ull
 #define MOD_STRIDE 0x100000ull
 
@@ -43,13 +58,29 @@ static int mod_index(const char *name)
     for (char *p = n; *p; p++) *p = (char)tolower((unsigned char)*p);
     if (!strchr(n, '.')) strncat(n, ".dll", sizeof n - strlen(n) - 1);
     for (int i = 0; g_hostmods[i]; i++) if (!strcmp(g_hostmods[i], n)) return i;
+    if (!strncmp(n, "gfsdk_", 6) || !strncmp(n, "gfsdk-", 6)) {
+        pthread_mutex_lock(&g_dynmod_mu);
+        for (int i = 0; i < g_ndynmods; i++)
+            if (!strcmp(g_dynmods[i], n)) { pthread_mutex_unlock(&g_dynmod_mu); return HOSTMOD_COUNT + i; }
+        int r = -1;
+        if (g_ndynmods < (int)(sizeof g_dynmods / sizeof g_dynmods[0])) {
+            snprintf(g_dynmods[g_ndynmods], sizeof g_dynmods[0], "%s", n);
+            r = HOSTMOD_COUNT + g_ndynmods++;
+        }
+        pthread_mutex_unlock(&g_dynmod_mu);
+        return r;
+    }
     return -1;
 }
 static const char *host_dll(uint64_t h)
 {
     if (h >= MOD_BASE && (h - MOD_BASE) % MOD_STRIDE == 0) {
         uint64_t i = (h - MOD_BASE) / MOD_STRIDE;
-        if (i < sizeof g_hostmods / sizeof g_hostmods[0] - 1) return g_hostmods[i];
+        if (i < (uint64_t)HOSTMOD_COUNT) return g_hostmods[i];
+        pthread_mutex_lock(&g_dynmod_mu);
+        const char *r = (i - HOSTMOD_COUNT < (uint64_t)g_ndynmods) ? g_dynmods[i - HOSTMOD_COUNT] : NULL;
+        pthread_mutex_unlock(&g_dynmod_mu);
+        return r;
     }
     return NULL;
 }

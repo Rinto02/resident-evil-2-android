@@ -140,6 +140,17 @@ void    *w64_handle_get(uint64_t h, int type);
 int      w64_handle_type(uint64_t h);
 void     w64_handle_close(uint64_t h);
 void     w64_signal_event(uint64_t h);   /* SetEvent semantics, for overlapped I/O completion */
+int      w64_pulse_event(uint64_t h);    /* PulseEvent semantics (k32_sync.c) */
+uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms);   /* k32_sync.c */
+/* IOCP association map (sottr_win32.c): overlapped completions post a packet
+ * to the port the file handle was associated with, under its key. */
+int      w64_iocp_post_for_handle(uint64_t h, uint32_t bytes, uint64_t overlapped);
+void     w64_iocp_dup_handle(uint64_t src, uint64_t dst);   /* copy association to a duplicated handle */
+void     w64_iocp_forget_handle(uint64_t h);                /* drop association on CloseHandle */
+/* Refcount for duplicated file/mapping objects (k32_file.c): CloseHandle must
+ * not free the object while a duplicated handle still references it. */
+void     w64_dup_obj_ref(void *obj);
+int      w64_release_obj_ref(void *obj);   /* 1 = last reference (or never duplicated): free it */
 
 /* last error lives in the TEB like on Windows */
 void     w64_set_last_error(uint32_t e);

@@ -511,6 +511,7 @@ static int key_path(uint64_t h, const char *sub, char *out)
 static uint64_t key_open(const char *path) { regkey_t *k = calloc(1, sizeof *k); snprintf(k->path, sizeof k->path, "%s", path); return w64_handle_new(H_OTHER, k); }
 static int key_exists(const char *path)
 {
+    if (!strcmp(path, "hkcr") || !strcmp(path, "hkcu") || !strcmp(path, "hklm") || !strcmp(path, "hku")) return 1;
     size_t l = strlen(path);
     for (int i = 0; i < g_nreg; i++) if (!strncmp(g_reg[i].key, path, l) && (!g_reg[i].key[l] || g_reg[i].key[l] == '\\')) return 1;
     return 0;
@@ -522,13 +523,57 @@ static regval_t *val_find(const char *key, const char *name)
 }
 static char *wname(uint64_t p) { return p ? w16_to_utf8((const uint16_t *)(uintptr_t)p, -1) : strdup(""); }
 
+/* Empty keys persist as a sentinel entry (a name no guest value can collide
+ * with in practice); it is hidden from value enumeration/counts. Without it
+ * RegCreateKeyEx on a valueless key vanished, so a later RegOpenKeyEx (or a
+ * restart) reported ERROR_FILE_NOT_FOUND for a key the game had created. */
+#define REG_KEY_SENTINEL "\001__key__"
+const char *w64_getenv(const char *name); /* k32_misc.c: guest environment */
+static int reg_is_sentinel(const regval_t *v) { return !strcmp(v->name, REG_KEY_SENTINEL); }
+static void reg_append(const char *key, const char *name, uint32_t type, const void *data, uint32_t size)
+{
+    if (g_nreg == g_capreg) { g_capreg = g_capreg ? g_capreg * 2 : 64; g_reg = realloc(g_reg, sizeof *g_reg * (size_t)g_capreg); }
+    regval_t *v = &g_reg[g_nreg++];
+    v->key = strdup(key); v->name = strdup(name); v->type = type; v->size = size;
+    v->data = malloc(size ? size : 1);
+    if (size && data) memcpy(v->data, data, size);
+}
+/* Caller holds g_reg_mu and has reg_load()ed. Returns 1 if it added the key. */
+static int reg_ensure_key(const char *path)
+{
+    if (val_find(path, REG_KEY_SENTINEL)) return 0;
+    reg_append(path, REG_KEY_SENTINEL, 0 /* REG_NONE */, NULL, 0);
+    return 1;
+}
+/* Immediate subkey names of path (lower-cased, as stored), first-seen order.
+ * Derived from every stored key below path, so implicit intermediate keys
+ * enumerate too. Returns the count stored (capped at max). */
+static int reg_subkeys(const char *path, char (*out)[256], int max)
+{
+    size_t l = strlen(path);
+    int n = 0;
+    for (int i = 0; i < g_nreg && n < max; i++) {
+        const char *k = g_reg[i].key;
+        if (strncmp(k, path, l) || k[l] != '\\') continue;
+        const char *rest = k + l + 1, *sep = strchr(rest, '\\');
+        size_t cl = sep ? (size_t)(sep - rest) : strlen(rest);
+        if (!cl || cl >= 256) continue;
+        int dup = 0;
+        for (int j = 0; j < n; j++) if (strlen(out[j]) == cl && !strncasecmp(out[j], rest, cl)) { dup = 1; break; }
+        if (!dup) { memcpy(out[n], rest, cl); out[n][cl] = 0; n++; }
+    }
+    return n;
+}
+
 static void reg_create(CPU *c, int wide, uint64_t h, uint64_t sub, uint64_t out, uint64_t disp)
 {
     pthread_mutex_lock(&g_reg_mu); reg_load();
     char *s = wide ? wname(sub) : strdup(sub ? (const char *)(uintptr_t)sub : "");
     char path[512];
     if (key_path(h, s, path)) { free(s); pthread_mutex_unlock(&g_reg_mu); RET(6); }   /* ERROR_INVALID_HANDLE */
-    if (disp) wr32(disp, key_exists(path) ? 2 : 1);
+    if (!out) { free(s); pthread_mutex_unlock(&g_reg_mu); RET(87); }                 /* ERROR_INVALID_PARAMETER */
+    if (disp) wr32(disp, key_exists(path) ? 2 : 1);                                  /* REG_OPENED_EXISTING_KEY / REG_CREATED_NEW_KEY */
+    if (reg_ensure_key(path)) reg_save();
     wr64(out, key_open(path));
     free(s);
     pthread_mutex_unlock(&g_reg_mu);
@@ -537,6 +582,7 @@ static void reg_create(CPU *c, int wide, uint64_t h, uint64_t sub, uint64_t out,
 static void RegCreateKeyExW_(CPU *c) { reg_create(c, 1, A(0), A(1), w64_arg(c, 7), w64_arg(c, 8)); }
 static void RegCreateKeyExA_(CPU *c) { reg_create(c, 0, A(0), A(1), w64_arg(c, 7), w64_arg(c, 8)); }
 static void RegCreateKeyW_(CPU *c) { reg_create(c, 1, A(0), A(1), A(2), 0); }
+static void RegCreateKeyA_(CPU *c) { reg_create(c, 0, A(0), A(1), A(2), 0); }
 static void reg_open(CPU *c, int wide, uint64_t h, uint64_t sub, uint64_t out)
 {
     pthread_mutex_lock(&g_reg_mu); reg_load();
@@ -544,14 +590,18 @@ static void reg_open(CPU *c, int wide, uint64_t h, uint64_t sub, uint64_t out)
     char path[512];
     int bad = key_path(h, s, path);
     free(s);
+    if (bad) { if (out) wr64(out, 0); pthread_mutex_unlock(&g_reg_mu); RET(6); }     /* ERROR_INVALID_HANDLE */
+    if (!out) { pthread_mutex_unlock(&g_reg_mu); RET(87); }                          /* ERROR_INVALID_PARAMETER */
     /* HKCU\Software\... opens even when empty (Unity reads PlayerPrefs before it ever wrote one) */
-    if (bad || (!key_exists(path) && strncmp(path, "hkcu\\software", 13))) { if (out) wr64(out, 0); pthread_mutex_unlock(&g_reg_mu); RET(2); }
-    if (out) wr64(out, key_open(path));
+    if (!key_exists(path) && strncmp(path, "hkcu\\software", 13)) { wr64(out, 0); pthread_mutex_unlock(&g_reg_mu); RET(2); }
+    wr64(out, key_open(path));
     pthread_mutex_unlock(&g_reg_mu);
     RET(0);
 }
 static void RegOpenKeyExW_(CPU *c) { reg_open(c, 1, A(0), A(1), A(4)); }
 static void RegOpenKeyExA_(CPU *c) { reg_open(c, 0, A(0), A(1), A(4)); }
+static void RegOpenKeyW_(CPU *c) { reg_open(c, 1, A(0), A(1), A(2)); }
+static void RegOpenKeyA_(CPU *c) { reg_open(c, 0, A(0), A(1), A(2)); }
 static void RegCloseKey_(CPU *c) { if (!root_name(A(0))) w64_handle_close(A(0)); RET(0); }
 static void reg_query(CPU *c, int wide)
 {
@@ -590,6 +640,7 @@ static void reg_set(CPU *c, int wide)
     free(v->data);
     v->type = ty; v->size = sz; v->data = malloc(sz ? sz : 1);
     if (sz && d) memcpy(v->data, d, sz);
+    reg_ensure_key(path);
     reg_save();
     pthread_mutex_unlock(&g_reg_mu);
     RET(0);
@@ -604,6 +655,7 @@ void w64_reg_default(const char *key, const char *name, uint32_t type, const voi
         regval_t *v = &g_reg[g_nreg++];
         v->key = strdup(key); v->name = strdup(name); v->type = type; v->size = size;
         v->data = malloc(size ? size : 1); memcpy(v->data, data, size);
+        reg_ensure_key(key);
         reg_save();
         w64_log("[reg] default %s = %u bytes", name, size);
     }
@@ -620,6 +672,7 @@ void w64_reg_force(const char *key, const char *name, uint32_t type, const void 
     }
     free(v->data);
     v->type = type; v->size = size; v->data = malloc(size ? size : 1); memcpy(v->data, data, size);
+    reg_ensure_key(key);
     reg_save();
     pthread_mutex_unlock(&g_reg_mu);
     w64_log("[reg] forced %s", name);
@@ -644,21 +697,24 @@ static void reg_delete_value(CPU *c, int wide)
 static void RegDeleteValueW_(CPU *c) { reg_delete_value(c, 1); }
 static void RegDeleteValueA_(CPU *c) { reg_delete_value(c, 0); }
 /* (hkey, index, name, cchName*, reserved, type*, data, cbData*) */
-static void RegEnumValueW_(CPU *c)
+static void reg_enum_value(CPU *c, int wide)
 {
     pthread_mutex_lock(&g_reg_mu); reg_load();
     char path[512];
     if (key_path(A(0), NULL, path)) { pthread_mutex_unlock(&g_reg_mu); RET(6); }
+    if (!A(2) || !A(3)) { pthread_mutex_unlock(&g_reg_mu); RET(87); }
     uint32_t want = AU(1), k = 0;
     for (int i = 0; i < g_nreg; i++) {
-        if (strcmp(g_reg[i].key, path)) continue;
+        if (strcmp(g_reg[i].key, path) || reg_is_sentinel(&g_reg[i])) continue;
         if (k++ != want) continue;
         regval_t *v = &g_reg[i];
-        int need = utf8_to_w16(v->name, NULL, 0);
         uint32_t cap = rd32(A(3));
-        if ((uint32_t)need > cap) { pthread_mutex_unlock(&g_reg_mu); RET(234); }
-        utf8_to_w16(v->name, (uint16_t *)AP(2), (int)cap);
-        wr32(A(3), (uint32_t)need - 1);
+        uint32_t need = wide ? (uint32_t)utf8_to_w16(v->name, NULL, 0)
+                             : (uint32_t)strlen(v->name) + 1;
+        if (need > cap) { wr32(A(3), need); pthread_mutex_unlock(&g_reg_mu); RET(234); }
+        if (wide) utf8_to_w16(v->name, (uint16_t *)AP(2), (int)cap);
+        else memcpy(AP(2), v->name, need);
+        wr32(A(3), need - 1);
         if (w64_arg(c, 5)) wr32(w64_arg(c, 5), v->type);
         uint64_t cb = w64_arg(c, 7), data = w64_arg(c, 6);
         if (cb) { uint32_t have = rd32(cb); wr32(cb, v->size); if (data && have < v->size) { pthread_mutex_unlock(&g_reg_mu); RET(234); } }
@@ -669,6 +725,8 @@ static void RegEnumValueW_(CPU *c)
     pthread_mutex_unlock(&g_reg_mu);
     RET(259);                                                                    /* ERROR_NO_MORE_ITEMS */
 }
+static void RegEnumValueW_(CPU *c) { reg_enum_value(c, 1); }
+static void RegEnumValueA_(CPU *c) { reg_enum_value(c, 0); }
 static void reg_delete_tree(CPU *c, int wide, uint64_t h, uint64_t sub)
 {
     pthread_mutex_lock(&g_reg_mu); reg_load();
@@ -689,6 +747,230 @@ static void reg_delete_tree(CPU *c, int wide, uint64_t h, uint64_t sub)
 static void SHDeleteKeyW_(CPU *c) { reg_delete_tree(c, 1, A(0), A(1)); }
 static void RegDeleteKeyW_(CPU *c) { reg_delete_tree(c, 1, A(0), A(1)); }
 static void RegDeleteTreeW_(CPU *c) { reg_delete_tree(c, 1, A(0), A(1)); }
+static void RegDeleteKeyA_(CPU *c) { reg_delete_tree(c, 0, A(0), A(1)); }
+static void RegDeleteTreeA_(CPU *c) { reg_delete_tree(c, 0, A(0), A(1)); }
+static void RegFlushKey_(CPU *c)
+{
+    pthread_mutex_lock(&g_reg_mu); reg_load();
+    char path[512];
+    if (key_path(A(0), NULL, path)) { pthread_mutex_unlock(&g_reg_mu); RET(6); }
+    reg_save();
+    pthread_mutex_unlock(&g_reg_mu);
+    RET(0);
+}
+
+/* RegEnumKeyEx(hkey, idx, name, cchName*, reserved, class, cchClass*, lastWrite*)
+ * and legacy RegEnumKey(hkey, idx, name, cchName). Subkeys are the immediate
+ * children derived from stored paths (see reg_subkeys). */
+static void reg_enum_key(CPU *c, int wide, int ex)
+{
+    pthread_mutex_lock(&g_reg_mu); reg_load();
+    char path[512];
+    if (key_path(A(0), NULL, path)) { pthread_mutex_unlock(&g_reg_mu); RET(6); }
+    if (!A(2) || (ex && !A(3))) { pthread_mutex_unlock(&g_reg_mu); RET(87); }
+    static char names[512][256]; /* under g_reg_mu */
+    int n = reg_subkeys(path, names, 512);
+    if (AU(1) >= (uint32_t)n) { pthread_mutex_unlock(&g_reg_mu); RET(259); }    /* ERROR_NO_MORE_ITEMS */
+    const char *name = names[AU(1)];
+    uint32_t cap = ex ? rd32(A(3)) : AU(3);
+    uint32_t need = wide ? (uint32_t)utf8_to_w16(name, NULL, 0) : (uint32_t)strlen(name) + 1;
+    if (need > cap) { if (ex) wr32(A(3), need); pthread_mutex_unlock(&g_reg_mu); RET(234); }
+    if (wide) utf8_to_w16(name, (uint16_t *)AP(2), (int)cap);
+    else memcpy(AP(2), name, need);
+    if (ex) {
+        wr32(A(3), need - 1);
+        if (A(5) && w64_arg(c, 6)) {                                            /* class: always empty */
+            if (!rd32(w64_arg(c, 6))) { wr32(w64_arg(c, 6), 1); pthread_mutex_unlock(&g_reg_mu); RET(234); }
+            if (wide) ((uint16_t *)AP(5))[0] = 0; else ((char *)AP(5))[0] = 0;
+            wr32(w64_arg(c, 6), 0);
+        }
+        if (w64_arg(c, 7)) memset((void *)(uintptr_t)w64_arg(c, 7), 0, 8);      /* last-write FILETIME */
+    }
+    pthread_mutex_unlock(&g_reg_mu);
+    RET(0);
+}
+static void RegEnumKeyExW_(CPU *c) { reg_enum_key(c, 1, 1); }
+static void RegEnumKeyExA_(CPU *c) { reg_enum_key(c, 0, 1); }
+static void RegEnumKeyW_(CPU *c) { reg_enum_key(c, 1, 0); }
+static void RegEnumKeyA_(CPU *c) { reg_enum_key(c, 0, 0); }
+
+/* RegQueryInfoKey(hkey, class, cchClass*, reserved, cSubKeys*, cchMaxSubKey*,
+ * cchMaxClass*, cValues*, cchMaxValueName*, cchMaxValueLen*, cbSecurity*, lastWrite*) */
+static void reg_query_info(CPU *c, int wide)
+{
+    pthread_mutex_lock(&g_reg_mu); reg_load();
+    char path[512];
+    if (key_path(A(0), NULL, path)) { pthread_mutex_unlock(&g_reg_mu); RET(6); }
+    static char names[512][256]; /* under g_reg_mu */
+    int nsub = reg_subkeys(path, names, 512);
+    uint32_t maxsub = 0, nval = 0, maxname = 0, maxdata = 0;
+    for (int i = 0; i < nsub; i++) { uint32_t l = (uint32_t)strlen(names[i]); if (l > maxsub) maxsub = l; }
+    for (int i = 0; i < g_nreg; i++) {
+        if (strcmp(g_reg[i].key, path) || reg_is_sentinel(&g_reg[i])) continue;
+        nval++;
+        uint32_t l = (uint32_t)strlen(g_reg[i].name); if (l > maxname) maxname = l;
+        if (g_reg[i].size > maxdata) maxdata = g_reg[i].size;
+    }
+    if (A(1) && A(2)) {
+        if (!rd32(A(2))) { wr32(A(2), 1); pthread_mutex_unlock(&g_reg_mu); RET(234); }
+        if (wide) ((uint16_t *)AP(1))[0] = 0; else ((char *)AP(1))[0] = 0;
+        wr32(A(2), 0);
+    }
+    if (w64_arg(c, 4)) wr32(w64_arg(c, 4), (uint32_t)nsub);
+    if (w64_arg(c, 5)) wr32(w64_arg(c, 5), maxsub);
+    if (w64_arg(c, 6)) wr32(w64_arg(c, 6), 0);
+    if (w64_arg(c, 7)) wr32(w64_arg(c, 7), nval);
+    if (w64_arg(c, 8)) wr32(w64_arg(c, 8), maxname);
+    if (w64_arg(c, 9)) wr32(w64_arg(c, 9), maxdata);
+    if (w64_arg(c, 10)) wr32(w64_arg(c, 10), 0);
+    if (w64_arg(c, 11)) memset((void *)(uintptr_t)w64_arg(c, 11), 0, 8);
+    pthread_mutex_unlock(&g_reg_mu);
+    RET(0);
+}
+static void RegQueryInfoKeyW_(CPU *c) { reg_query_info(c, 1); }
+static void RegQueryInfoKeyA_(CPU *c) { reg_query_info(c, 0); }
+
+/* %VAR% expansion against the guest environment (REG_EXPAND_SZ). */
+static char *reg_expand_env(const char *in)
+{
+    size_t cap = strlen(in) + 256, len = 0;
+    char *out = malloc(cap);
+    for (const char *p = in; *p;) {
+        if (*p == '%') {
+            const char *e = strchr(p + 1, '%');
+            if (e && e > p + 1 && e - p < 128) {
+                char nm[128]; memcpy(nm, p + 1, (size_t)(e - p - 1)); nm[e - p - 1] = 0;
+                const char *v = w64_getenv(nm);
+                if (v) {
+                    size_t vl = strlen(v);
+                    while (len + vl + 1 > cap) { cap *= 2; out = realloc(out, cap); }
+                    memcpy(out + len, v, vl); len += vl;
+                    p = e + 1;
+                    continue;
+                }
+            }
+        }
+        if (len + 2 > cap) { cap *= 2; out = realloc(out, cap); }
+        out[len++] = *p++;
+    }
+    out[len] = 0;
+    return out;
+}
+
+/* RegGetValue(hkey, subkey, value, flags, type*, data, cbData*) */
+static void reg_get_value(CPU *c, int wide)
+{
+    uint32_t flags = AU(3);
+    uint64_t ty = w64_arg(c, 4), data = w64_arg(c, 5), cb = w64_arg(c, 6);
+    uint32_t have = cb ? rd32(cb) : 0;
+    pthread_mutex_lock(&g_reg_mu); reg_load();
+    char *sub = wide ? wname(A(1)) : strdup(A(1) ? AS(1) : "");
+    char path[512];
+    int bad = key_path(A(0), sub, path);
+    free(sub);
+    long err = 0;
+    if (bad) err = 6;
+    else if (!key_exists(path) && strncmp(path, "hkcu\\software", 13)) err = 2;
+    regval_t *v = NULL;
+    if (!err) {
+        char *n = wide ? wname(A(2)) : strdup(A(2) ? AS(2) : "");
+        v = val_find(path, n);
+        free(n);
+        if (!v || reg_is_sentinel(v)) err = 2;                                   /* ERROR_FILE_NOT_FOUND */
+    }
+    if (err) {
+        if ((flags & 0x20000000u) && data && have) memset((void *)(uintptr_t)data, 0, have); /* RRF_ZEROONFAILURE */
+        pthread_mutex_unlock(&g_reg_mu);
+        RET(err);
+    }
+    /* REG_EXPAND_SZ expands (and reports REG_SZ) unless RRF_NOEXPAND. */
+    int expand = v->type == 2 && !(flags & 0x10000000u);
+    uint32_t eff_type = expand ? 1 : v->type;
+    uint32_t mask = 0;
+    switch (eff_type) {
+    case 0: mask = 0x01; break; case 1: mask = 0x02; break; case 2: mask = 0x04; break;
+    case 3: mask = 0x08; break; case 4: case 5: mask = 0x10; break;
+    case 7: mask = 0x20; break; case 11: mask = 0x40; break;
+    }
+    if ((flags & 0xFFFFu) && !(flags & mask) && !(expand && (flags & 0x04u))) {
+        if ((flags & 0x20000000u) && data && have) memset((void *)(uintptr_t)data, 0, have);
+        pthread_mutex_unlock(&g_reg_mu);
+        RET(1630);                                                               /* ERROR_UNSUPPORTED_TYPE */
+    }
+    uint8_t *buf = NULL;
+    uint32_t size = v->size;
+    if (expand) {
+        char *raw = wide ? w16_to_utf8((const uint16_t *)v->data, (int)(v->size / 2))
+                         : strndup((const char *)v->data, v->size);
+        char *exp = reg_expand_env(raw ? raw : "");
+        free(raw);
+        if (wide) { size = (uint32_t)utf8_to_w16(exp, NULL, 0) * 2; buf = malloc(size ? size : 2); utf8_to_w16(exp, (uint16_t *)buf, (int)(size / 2)); }
+        else { size = (uint32_t)strlen(exp) + 1; buf = (uint8_t *)exp; exp = NULL; }
+        free(exp);
+    }
+    if (ty) wr32(ty, eff_type);
+    if (cb) wr32(cb, size);
+    if (data && have < size) {
+        if ((flags & 0x20000000u) && have) memset((void *)(uintptr_t)data, 0, have);
+        free(buf);
+        pthread_mutex_unlock(&g_reg_mu);
+        RET(234);                                                                /* ERROR_MORE_DATA */
+    }
+    if (data && size) memcpy((void *)(uintptr_t)data, buf ? buf : v->data, size);
+    free(buf);
+    pthread_mutex_unlock(&g_reg_mu);
+    RET(0);
+}
+static void RegGetValueW_(CPU *c) { reg_get_value(c, 1); }
+static void RegGetValueA_(CPU *c) { reg_get_value(c, 0); }
+
+/* Legacy RegQueryValue(hkey, subkey, data, cbData*): the default value. */
+static void reg_query_legacy(CPU *c, int wide)
+{
+    pthread_mutex_lock(&g_reg_mu); reg_load();
+    char *sub = wide ? wname(A(1)) : strdup(A(1) ? AS(1) : "");
+    char path[512];
+    int bad = key_path(A(0), sub, path);
+    free(sub);
+    if (bad) { pthread_mutex_unlock(&g_reg_mu); RET(6); }
+    if (!A(3)) { pthread_mutex_unlock(&g_reg_mu); RET(87); }
+    regval_t *v = val_find(path, "");
+    if (!v) { pthread_mutex_unlock(&g_reg_mu); RET(2); }
+    uint32_t have = rd32(A(3));
+    wr32(A(3), v->size);
+    if (A(2) && have < v->size) { pthread_mutex_unlock(&g_reg_mu); RET(234); }
+    if (A(2)) memcpy(AP(2), v->data, v->size);
+    pthread_mutex_unlock(&g_reg_mu);
+    RET(0);
+}
+static void RegQueryValueW_(CPU *c) { reg_query_legacy(c, 1); }
+static void RegQueryValueA_(CPU *c) { reg_query_legacy(c, 0); }
+
+/* Legacy RegSetValue(hkey, subkey, REG_SZ, data, cb): the default value. */
+static void reg_set_legacy(CPU *c, int wide)
+{
+    if (AU(2) != 1) RET(87);                                                     /* type must be REG_SZ */
+    if (!A(3) && AU(4)) RET(87);
+    pthread_mutex_lock(&g_reg_mu); reg_load();
+    char *sub = wide ? wname(A(1)) : strdup(A(1) ? AS(1) : "");
+    char path[512];
+    int bad = key_path(A(0), sub, path);
+    free(sub);
+    if (bad) { pthread_mutex_unlock(&g_reg_mu); RET(6); }
+    regval_t *v = val_find(path, "");
+    if (!v) { reg_append(path, "", 1, AP(3), AU(4)); }
+    else {
+        free(v->data);
+        v->type = 1; v->size = AU(4); v->data = malloc(AU(4) ? AU(4) : 1);
+        if (AU(4)) memcpy(v->data, AP(3), AU(4));
+    }
+    reg_ensure_key(path);
+    reg_save();
+    pthread_mutex_unlock(&g_reg_mu);
+    RET(0);
+}
+static void RegSetValueW_(CPU *c) { reg_set_legacy(c, 1); }
+static void RegSetValueA_(CPU *c) { reg_set_legacy(c, 0); }
 
 /* ------------------------------------------------------------------ process token */
 /* A normal user: not elevated, medium integrity (S-1-16-8192). */
@@ -901,14 +1183,22 @@ static const w64_export_t extra_exports[] = {
     { "ole32.dll", "CoSetProxyBlanket", CoNotImpl_ },
     { "SHELL32.dll", "SHGetKnownFolderPath", SHGetKnownFolderPath_ },
     { "ADVAPI32.dll", "RegCreateKeyExW", RegCreateKeyExW_ }, { "ADVAPI32.dll", "RegCreateKeyExA", RegCreateKeyExA_ },
-    { "ADVAPI32.dll", "RegCreateKeyW", RegCreateKeyW_ },
+    { "ADVAPI32.dll", "RegCreateKeyW", RegCreateKeyW_ }, { "ADVAPI32.dll", "RegCreateKeyA", RegCreateKeyA_ },
     { "ADVAPI32.dll", "RegOpenKeyExW", RegOpenKeyExW_ }, { "ADVAPI32.dll", "RegOpenKeyExA", RegOpenKeyExA_ },
-    { "ADVAPI32.dll", "RegCloseKey", RegCloseKey_ },
+    { "ADVAPI32.dll", "RegOpenKeyW", RegOpenKeyW_ }, { "ADVAPI32.dll", "RegOpenKeyA", RegOpenKeyA_ },
+    { "ADVAPI32.dll", "RegCloseKey", RegCloseKey_ }, { "ADVAPI32.dll", "RegFlushKey", RegFlushKey_ },
     { "ADVAPI32.dll", "RegQueryValueExW", RegQueryValueExW_ }, { "ADVAPI32.dll", "RegQueryValueExA", RegQueryValueExA_ },
+    { "ADVAPI32.dll", "RegQueryValueW", RegQueryValueW_ }, { "ADVAPI32.dll", "RegQueryValueA", RegQueryValueA_ },
+    { "ADVAPI32.dll", "RegGetValueW", RegGetValueW_ }, { "ADVAPI32.dll", "RegGetValueA", RegGetValueA_ },
     { "ADVAPI32.dll", "RegSetValueExW", RegSetValueExW_ }, { "ADVAPI32.dll", "RegSetValueExA", RegSetValueExA_ },
+    { "ADVAPI32.dll", "RegSetValueW", RegSetValueW_ }, { "ADVAPI32.dll", "RegSetValueA", RegSetValueA_ },
     { "ADVAPI32.dll", "RegDeleteValueW", RegDeleteValueW_ }, { "ADVAPI32.dll", "RegDeleteValueA", RegDeleteValueA_ },
-    { "ADVAPI32.dll", "RegEnumValueW", RegEnumValueW_ },
+    { "ADVAPI32.dll", "RegEnumValueW", RegEnumValueW_ }, { "ADVAPI32.dll", "RegEnumValueA", RegEnumValueA_ },
+    { "ADVAPI32.dll", "RegEnumKeyExW", RegEnumKeyExW_ }, { "ADVAPI32.dll", "RegEnumKeyExA", RegEnumKeyExA_ },
+    { "ADVAPI32.dll", "RegEnumKeyW", RegEnumKeyW_ }, { "ADVAPI32.dll", "RegEnumKeyA", RegEnumKeyA_ },
+    { "ADVAPI32.dll", "RegQueryInfoKeyW", RegQueryInfoKeyW_ }, { "ADVAPI32.dll", "RegQueryInfoKeyA", RegQueryInfoKeyA_ },
     { "ADVAPI32.dll", "RegDeleteKeyW", RegDeleteKeyW_ }, { "ADVAPI32.dll", "RegDeleteTreeW", RegDeleteTreeW_ },
+    { "ADVAPI32.dll", "RegDeleteKeyA", RegDeleteKeyA_ }, { "ADVAPI32.dll", "RegDeleteTreeA", RegDeleteTreeA_ },
     { "SHLWAPI.dll", "SHDeleteKeyW", SHDeleteKeyW_ },
     { "ADVAPI32.dll", "GetUserNameW", GetUserNameW_ },
     { "ADVAPI32.dll", "OpenProcessToken", OpenProcessToken_ },

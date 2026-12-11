@@ -1023,7 +1023,7 @@ static void setupdi_EnumDeviceInfo_(CPU *c)
 }
 static void setupdi_GetDeviceInstanceIdW_(CPU *c)
 {
-    static const uint16_t kId[] = { 'P','C','I','\\','V','E','N','_','5','1','4','3','&','D','E','V','_','4','4','0','3',0 };
+    static const uint16_t kId[] = { 'P','C','I','\\','V','E','N','_','5','1','4','3','&','D','E','V','_','4','4','0','3','0','0','0','0','&','S','U','B','S','Y','S','_','0','0','0','0','0','0','0','0','&','R','E','V','_','0','0',0 };
     uint32_t need = (uint32_t)(sizeof(kId) / 2);
     if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
     if (A(3)) wr32(A(3), need);
@@ -1066,18 +1066,24 @@ static void setupdi_GetDeviceInterfaceDetailW_(CPU *c)
  * (SPDRP_HARDWAREID), prop 0 (SPDRP_DEVICEDESC) and prop 9 (SPDRP_DRIVER).
  * Returning a generic description for every property made the class check
  * fail, so the adapter was skipped -> "No display adapter installed".
- * Vendor/device match the DXGI adapter desc (vendor 0x5143, device
- * 0x44030000 -> DEV_4403). */
+ * The game then wstring-compares SPDRP_HARDWAREID against a string it
+ * constructs from the DXGI desc with hex/uppercase/setw(4,4,8,2)/setfill('0')
+ * (verified at 0x140fe208f-0x140fe26c3): setw is a minimum, so DXVK's raw
+ * device 0x44030000 and subsys 0 produce exactly
+ * "PCI\\VEN_5143&DEV_44030000&SUBSYS_00000000&REV_00". A normalised
+ * DEV_4403/SUBSYS_00005143 ID fails that compare -> adapter skipped ->
+ * "No display adapter installed". First MULTI_SZ entry must be exact. */
 static const char *setupdi_prop_string(uint32_t prop, uint32_t *reg_type)
 {
     *reg_type = 1; /* REG_SZ */
     switch (prop) {
     case 0:  return "Adreno (TM) 825";                    /* SPDRP_DEVICEDESC */
     case 1:  *reg_type = 7;                               /* SPDRP_HARDWAREID, REG_MULTI_SZ */
-             return "PCI\\VEN_5143&DEV_4403&SUBSYS_00005143&REV_00\0"
+             return "PCI\\VEN_5143&DEV_44030000&SUBSYS_00000000&REV_00\0"
+                    "PCI\\VEN_5143&DEV_4403&SUBSYS_00005143&REV_00\0"
                     "PCI\\VEN_5143&DEV_4403\0";
     case 2:  *reg_type = 7;                               /* SPDRP_COMPATIBLEIDS */
-             return "PCI\\VEN_5143&DEV_4403&REV_00\0PCI\\VEN_5143&DEV_4403\0"
+             return "PCI\\VEN_5143&DEV_44030000&REV_00\0PCI\\VEN_5143&DEV_4403&REV_00\0PCI\\VEN_5143&DEV_4403\0"
                     "PCI\\VEN_5143&CC_030000\0PCI\\CC_030000\0PCI\\CC_0300\0";
     case 4:  return "AndroidVulkan";                      /* SPDRP_SERVICE */
     case 7:  return "Display";                            /* SPDRP_CLASS */
@@ -1086,7 +1092,7 @@ static const char *setupdi_prop_string(uint32_t prop, uint32_t *reg_type)
     case 11: return "Qualcomm";                           /* SPDRP_MFG */
     case 12: return "Adreno (TM) 825";                    /* SPDRP_FRIENDLYNAME */
     case 13: return "PCI bus 1, device 0, function 0";    /* SPDRP_LOCATION_INFORMATION */
-    case 16: return "PCI\\VEN_5143&DEV_4403";             /* SPDRP_PHYSICAL_DEVICE_OBJECT_NAME-ish */
+    case 16: return "PCI\\VEN_5143&DEV_44030000&SUBSYS_00000000&REV_00";             /* SPDRP_PHYSICAL_DEVICE_OBJECT_NAME-ish */
     default: return NULL;
     }
 }
@@ -1130,7 +1136,7 @@ static void setupdi_GetDeviceRegistryPropertyA_(CPU *c)
 }
 static void setupdi_GetDeviceInstanceIdA_(CPU *c)
 {
-    static const char kId[] = "PCI\\VEN_5143&DEV_4403";
+    static const char kId[] = "PCI\\VEN_5143&DEV_44030000&SUBSYS_00000000&REV_00";
     w64_log("[setupdi] GetDeviceInstanceIdA set=%#llx", (unsigned long long)A(0));
     if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
     if (A(3)) wr32(A(3), (uint32_t)sizeof(kId));

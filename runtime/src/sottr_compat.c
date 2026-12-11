@@ -286,5 +286,17 @@ __attribute__((constructor(104))) static void sottr_compat_init(void)
                     "DirectX12", 4 /* REG_DWORD */, &dx12_off, 4);
     w64_reg_default("hkcu\\software\\eidos montreal\\shadow of the tomb raider",
                     "$DIRECTX12", 4 /* REG_DWORD */, &dx12_off, 4);
+    /* After the SetupDi HardwareID match the game opens
+     * HKLM\SYSTEM\CurrentControlSet\Control\Class\{display-guid}\0000
+     * (SPDRP_DRIVER) and reads DriverVersion (0x140fe2908-0x140fe2b33).
+     * Seed it so that path succeeds instead of logging driver-info failure. */
+    static const uint16_t drv_ver[] = {'3','2','.','0','.','1','5','.','0',0};
+    static const uint16_t drv_desc[] = {'A','d','r','e','n','o',' ','(','T','M',')',' ','8','2','5',0};
+    static const uint16_t drv_date[] = {'1','-','1','-','2','0','2','6',0};
+    const char *cls = "hklm\\system\\currentcontrolset\\control\\class\\"
+                      "{4d36e968-e325-11ce-bfc1-08002be10318}\\0000";
+    w64_reg_default(cls, "DriverVersion", 1 /* REG_SZ */, drv_ver, sizeof drv_ver);
+    w64_reg_default(cls, "DriverDesc", 1, drv_desc, sizeof drv_desc);
+    w64_reg_default(cls, "DriverDate", 1, drv_date, sizeof drv_date);
 }
 

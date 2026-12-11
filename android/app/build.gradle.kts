@@ -1,7 +1,7 @@
 plugins { id("com.android.application") }
 
 android {
-    namespace = "ch.plum.sottrrecomp"
+    namespace = "ch.plum.re2recomp"
     compileSdk = 35
     ndkVersion = "27.3.13750724"
     buildToolsVersion = "35.0.0"

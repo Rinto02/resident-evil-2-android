@@ -24,12 +24,13 @@ import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 
 /**
- * Copies the player's own Resident Evil 2 (DX11 non-RT) PC installation into app storage
+ * Copies the player's own Shadow of the Tomb Raider PC installation into app storage
  * (internal or removable SD card), or unpacks a ZIP/ZIP64 data pack via FileChannel.
  */
 final class GameImporter {
-    static final String MAIN_EXE = "re2.exe";
-    static final String MAIN_PAK = "re_chunk_000.pak";
+    static final String MAIN_EXE = "SOTTR.exe";
+    /* Shadow data archives are .tiger files; any one present marks a real install. */
+    static boolean isDataFile(String name) { return name != null && name.toLowerCase(Locale.ROOT).endsWith(".tiger"); }
 
     interface Progress { void update(String file, long done, long total, long bytesPerSecond); }
 
@@ -76,7 +77,10 @@ final class GameImporter {
     }
 
     static boolean installed(File dir) {
-        return hasFileCI(dir, MAIN_EXE) && hasFileCI(dir, MAIN_PAK);
+        if (!hasFileCI(dir, MAIN_EXE)) return false;
+        File[] list = dir.listFiles();
+        if (list != null) for (File f : list) if (f.isFile() && isDataFile(f.getName())) return true;
+        return false;
     }
 
     static long freeBytes(File dir) {
@@ -107,7 +111,7 @@ final class GameImporter {
                     dirs.add(id);
                 } else if (name != null) {
                     if (MAIN_EXE.equalsIgnoreCase(name)) hasExe = true;
-                    if (MAIN_PAK.equalsIgnoreCase(name)) hasPak = true;
+                    if (isDataFile(name)) hasPak = true;
                 }
             }
         }
@@ -176,7 +180,7 @@ final class GameImporter {
             for (File f : fs) {
                 String n = f.getName().toLowerCase(Locale.ROOT);
                 if (f.isFile() && f.canRead() && n.endsWith(".zip")
-                        && (!dir.equals(HUB_FALLBACK) || n.startsWith("re2") || n.startsWith("resident-evil-2") || n.startsWith("residentevil2")))
+                        && (!dir.equals(HUB_FALLBACK) || n.startsWith("sottr") || n.startsWith("shadow") || n.contains("tomb")))
                     return f;
             }
         }
@@ -336,7 +340,7 @@ final class GameImporter {
                 if (n.isEmpty() || skipped(n)) continue;
                 e.name = n;
                 if (MAIN_EXE.equalsIgnoreCase(n)) hasExe = true;
-                if (MAIN_PAK.equalsIgnoreCase(n)) hasPak = true;
+                if (isDataFile(n)) hasPak = true;
                 filtered.add(e);
             }
             if (!hasExe || !hasPak)

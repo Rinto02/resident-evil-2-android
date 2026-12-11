@@ -560,22 +560,38 @@ static void sb_sputn_(CPU *c)
 {
     RET((uint64_t)sb_putn_impl(c, A(0), (const uint8_t *)AP(1), (int64_t)A(2)));
 }
-static void sb_sgetc_(CPU *c)
+/* Narrow get-area ops. When the get area is empty these must call the guest
+ * virtuals (underflow = vtable[6], uflow = vtable[7]) as MSVC does: filebuf is
+ * unbuffered here (_get_stream_buffer_pointers reports none), so returning EOF
+ * without asking makes every file look empty. */
+static int sbn_sgetc_impl(CPU *c, uint64_t s)
 {
-    uint64_t s = A(0), gp = s ? rd64(s + 0x38) : 0, gc = s ? rd64(s + 0x50) : 0;
-    if (gp && gc && (int32_t)rd32(gc) > 0) RET(rd8(rd64(gp)));
-    RET((uint32_t)-1);
+    if (!s) return -1;
+    uint64_t gp = rd64(s + 0x38), gc = rd64(s + 0x50);
+    if (gp && gc && (int32_t)rd32(gc) > 0 && rd64(gp)) return rd8(rd64(gp));
+    uint64_t vt = rd64(s), fn = vt > 0x10000 ? rd64(vt + 6 * 8) : 0;
+    return fn > 0x10000 && !W64_IS_SENTINEL(fn) ? (int32_t)w64_call(c, fn, 1, s) : -1;
 }
+static int sbn_sbumpc_impl(CPU *c, uint64_t s)
+{
+    if (!s) return -1;
+    uint64_t gp = rd64(s + 0x38), gc = rd64(s + 0x50);
+    if (gp && gc && (int32_t)rd32(gc) > 0 && rd64(gp)) {
+        uint64_t p = rd64(gp);
+        int ch = rd8(p);
+        wr64(gp, p + 1);
+        wr32(gc, rd32(gc) - 1);
+        return ch;
+    }
+    uint64_t vt = rd64(s), fn = vt > 0x10000 ? rd64(vt + 7 * 8) : 0;
+    return fn > 0x10000 && !W64_IS_SENTINEL(fn) ? (int32_t)w64_call(c, fn, 1, s) : -1;
+}
+static void sb_sgetc_(CPU *c) { RET((uint32_t)sbn_sgetc_impl(c, A(0))); }
 static void sb_snextc_(CPU *c)
 {
-    uint64_t s = A(0), gp = s ? rd64(s + 0x38) : 0, gc = s ? rd64(s + 0x50) : 0;
-    if (gp && gc && (int32_t)rd32(gc) > 1) {
-        uint64_t p = rd64(gp) + 1;
-        wr64(gp, p);
-        wr32(gc, rd32(gc) - 1);
-        RET(rd8(p));
-    }
-    RET((uint32_t)-1);
+    uint64_t s = A(0);
+    if (sbn_sbumpc_impl(c, s) == -1) RET((uint32_t)-1);
+    RET((uint32_t)sbn_sgetc_impl(c, s));
 }
 static void sb_xsgetn_(CPU *c)
 {
@@ -1105,6 +1121,28 @@ static int wistream_base(uint64_t self)
     if (fl & 0x0800) return 16; /* hex */
     if (fl & 0x0400) return 8;  /* oct */
     return 10;
+}
+/* basic_istream<char>::_Ipfx: the sentry check behind getline/operator>>.
+ * Returning false unconditionally made every formatted read fail. */
+static void istream_ipfx_(CPU *c)
+{
+    uint64_t self = A(0); int noskip = AI(1) & 1;
+    uint64_t ios = stream_get_ios(self);
+    if (!ios) RET(0);
+    uint64_t sb = rd64(ios + 0x48);
+    if (!sb || rd32(ios + 0x10)) {
+        wr32(ios + 0x10, rd32(ios + 0x10) | (sb ? 2u : 6u));
+        RET(0);
+    }
+    if (!noskip && (rd32(ios + 0x18) & 0x0001 /* skipws */)) {
+        for (;;) {
+            int ch = sbn_sgetc_impl(c, sb);
+            if (ch == -1) { wr32(ios + 0x10, rd32(ios + 0x10) | 3u); RET(0); }
+            if (!isspace((unsigned char)ch)) break;
+            sbn_sbumpc_impl(c, sb);
+        }
+    }
+    RET(1);
 }
 static void wistream_ipfx_(CPU *c)
 {
@@ -2350,7 +2388,7 @@ static const w64_export_t ue5_compat_exports[] = {
     { "MSVCP140.dll", "??0?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z", istream_ctor_ },
     { "MSVCP140.dll", "??1?$basic_istream@DU?$char_traits@D@std@@@std@@UEAA@XZ", u_retv_ },
     { "MSVCP140.dll", "??_D?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAXXZ", u_retv_ },
-    { "MSVCP140.dll", "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z", u_ret0_ },
+    { "MSVCP140.dll", "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z", istream_ipfx_ },
     { "MSVCP140.dll", "?read@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@PEAD_J@Z", msvcp_ret_this_ },
     { "MSVCP140.dll", "?tellg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA?AV?$fpos@U_Mbstatet@@@2@XZ", msvcp_ret_sret_fpos_ },
     { "MSVCP140.dll", "?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@V?$fpos@U_Mbstatet@@@2@@Z", msvcp_ret_this_ },

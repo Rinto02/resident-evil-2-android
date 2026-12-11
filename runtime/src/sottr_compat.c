@@ -26,6 +26,8 @@ static void ret_one_(CPU *c) { RET(1); }
  * generic "not configured" failure; exact code is unverified against the
  * game). Async Query/Login calls never invoke their completion callback. */
 static void eos_ok_(CPU *c) { RET(0); }
+static void eos_init_(CPU *c) { w64_log("[sottr] EOS_Initialize -> failure (offline, no platform)"); RET(10); }
+static void eos_create_(CPU *c) { w64_log("[sottr] EOS_Platform_Create -> NULL"); RET(0); }
 static void eos_fail_(CPU *c) { RET(10); }
 static void eos_async_void_(CPU *c) { RETV(); }
 static void eos_tostring_(CPU *c) { static const char *s = "EOS_NotConfigured"; RET((uintptr_t)s); }
@@ -49,9 +51,9 @@ static const w64_export_t sottr_compat_exports[] = {
     R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_Tick", ret_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Achievements_PlayerAchievement_Release", ret_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_Release", ret_void_),
-    R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_Create", ret_null_),
+    R("EOSSDK-Win64-Shipping.dll", "EOS_Platform_Create", eos_create_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Shutdown", eos_ok_),
-    R("EOSSDK-Win64-Shipping.dll", "EOS_Initialize", eos_ok_),
+    R("EOSSDK-Win64-Shipping.dll", "EOS_Initialize", eos_init_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_Stats_Stat_Release", ret_void_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_ProductUserId_FromString", ret_zero_),
     R("EOSSDK-Win64-Shipping.dll", "EOS_ProductUserId_ToString", eos_tostring_),
@@ -215,6 +217,7 @@ __attribute__((constructor(104))) static void sottr_compat_init(void)
     w64_register(sottr_compat_exports);
     /* Skip the Nixxes launcher popup; force the DX11 path. */
     if (!getenv("W64_ARGS")) setenv("W64_ARGS", "-nolauncher", 1);
+    if (!getenv("W64_WATCH")) setenv("W64_WATCH", "10", 1); /* hang diagnosis: thread dump every 10s */
     /* DX11 selection lives under the Eidos Montreal registry key (string
      * verified in SOTTR.exe). Value name is unverified: seed both the
      * plain and $-prefixed spellings seen in the binary, DWORD 0 = DX11. */

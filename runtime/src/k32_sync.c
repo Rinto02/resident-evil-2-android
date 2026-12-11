@@ -1284,7 +1284,7 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
     pthread_mutex_unlock(&g_multi_mu);
     return res;
 }
-static void WaitForSingleObject_(CPU *c) { uint64_t h = A(0); RET(w64_wait_objs(1, &h, 0, AU(1))); }
+static void WaitForSingleObject_(CPU *c) { uint64_t h = A(0); if (AU(1) == 0xFFFFFFFFu) w64_log("[wait] WaitForSingleObject h=%#llx INFINITE from %#llx", (unsigned long long)h, (unsigned long long)rd64(c->rsp)); RET(w64_wait_objs(1, &h, 0, AU(1))); }
 static void WaitForSingleObjectEx_(CPU *c) { uint64_t h = A(0); RET(w64_wait_objs(1, &h, 0, AU(1))); }
 static void WaitForMultipleObjects_(CPU *c)
 {

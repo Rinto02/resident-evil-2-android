@@ -1255,6 +1255,7 @@ static const w64_export_t sottr_win32_exports[] = {
     /* WINMM (7 in the census; A/W spellings both registered) */
     R("WINMM.dll", "mixerGetNumDevs", mixerGetNumDevs_),
     R("WINMM.dll", "mixerOpen", mixerOpen_),
+    R("WINMM.dll", "mixerGetDevCapsW", mmsys_invalhandle_),
     R("WINMM.dll", "mixerClose", mmsys_invalhandle_),
     R("WINMM.dll", "mixerGetLineInfoA", mmsys_invalhandle_),
     R("WINMM.dll", "mixerGetLineInfoW", mmsys_invalhandle_),

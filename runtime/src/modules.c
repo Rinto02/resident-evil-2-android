@@ -279,6 +279,10 @@ int w64_modules_init(const char *gamedir)
                         }
                         if (!v) {
                             uint64_t dv = w64_data_import(dll, nm_str);
+                            if (!dv) { extern uint64_t sottr_msvcp_data_import(const char *, const char *);
+                                        dv = sottr_msvcp_data_import(dll, nm_str); }
+                            if (!dv && !strcmp(nm_str, "__sys_nerr")) {
+                                extern uint64_t sottr_crt_sys_nerr(void); dv = sottr_crt_sys_nerr(); }
                             if (dv) {
                                 v = dv;
                                 host++;

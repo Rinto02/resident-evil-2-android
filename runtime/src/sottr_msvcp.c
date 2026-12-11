@@ -637,12 +637,30 @@ static void thrd_sleep_(CPU *c)
 }
 
 /* ------------------------------------------------------------------ */
-/* Concurrency (PPL). _Chore is polymorphic: vtable[0] is _Invoke().
- * Scheduling runs the chore inline on the calling thread: preserves the
- * captured context/apartment and cannot lose work, at the cost of
- * recursion depth on long continuation chains. _Release_chore is a
- * deliberate leak (the chore lives in guest-allocated memory; freeing
- * it from here would need the guest allocator). */
+/* Concurrency (PPL). Two distinct chore types share these names:
+ *
+ *  - _Chore (class, void _Schedule_chore(_Chore*)): polymorphic,
+ *    vtable[0] is _Invoke(). Scheduling runs it inline on the calling
+ *    thread: preserves the captured context/apartment and cannot lose
+ *    work, at the cost of recursion depth on long continuation chains.
+ *  - _Threadpool_chore (struct, int _Schedule_chore(_Threadpool_chore*)):
+ *    NOT polymorphic. Layout (ppltaskscheduler.h, verified against the
+ *    SOTTR _PPLTaskChore construction at 0x14061d8e0):
+ *      +0x00 void *_M_work     (PTP_WORK, zero-init; filled by us)
+ *      +0x08 void (__cdecl *_M_callback)(void *)
+ *      +0x10 void *_M_arg
+ *    The previous code treated this as _Chore, read the zero _M_work as
+ *    a vtable ("bad chore ... vtable 0"), and returned success without
+ *    ever running the callback, so the PPL task (DLC/bigfile scan
+ *    continuation) never completed and boot crashed downstream.
+ *    Real MSVCP submits it to the Win32 threadpool and returns 0 on
+ *    success; the caller (_PPLTaskChore::_Schedule) releases + frees
+ *    the chore and throws if we return nonzero. We run the callback
+ *    on its own guest thread, like TrySubmitThreadpoolCallback in
+ *    gms2_compat.c. The callback owns the chore (it deletes it, which
+ *    calls _Release_chore), so after a successful spawn we must not
+ *    touch the chore again. _M_work holds a host token freed by
+ *    _Release_chore (CloseThreadpoolWork analogue; does not wait). */
 static void schedule_chore_(CPU *c)
 {
     uint64_t chore = A(0);
@@ -655,6 +673,99 @@ static void schedule_chore_(CPU *c)
     RETV();
 }
 static void release_chore_(CPU *c) { (void)c; RETV(); }
+
+#define TPCHORE_MAGIC 0x54504348u   /* 'TPCH' */
+typedef struct { uint32_t magic; } tpchore_work_t;
+typedef struct { uint64_t cb, arg; } tpchore_run_t;
+static void *tpchore_main(void *arg)
+{
+    tpchore_run_t *r = arg;
+    CPU *c = w64_cpu();             /* guest stack, TEB, TLS, DLL_THREAD_ATTACH */
+    w64_call(c, r->cb, 1, r->arg);
+    w64_thread_detach();
+    free(r);
+    return NULL;
+}
+/* Returns 0 on success (callback will run), nonzero on failure. */
+static int tpchore_submit(uint64_t chore)
+{
+    uint64_t cb = rd64(chore + 8), arg = rd64(chore + 0x10);
+    if (cb <= 0x10000) {
+        w64_log("[sottr_msvcp] _Schedule_chore: bad _Threadpool_chore %#llx callback %#llx",
+                (unsigned long long)chore, (unsigned long long)cb);
+        return 1;
+    }
+    tpchore_work_t *work = malloc(sizeof *work);
+    tpchore_run_t *r = malloc(sizeof *r);
+    if (!work || !r) { free(work); free(r); return 1; }
+    work->magic = TPCHORE_MAGIC;
+    r->cb = cb; r->arg = arg;
+    wr64(chore, (uint64_t)(uintptr_t)work);   /* before spawn: callback may release/free chore */
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+#ifdef W64_LAZY_JIT
+    pthread_attr_setstacksize(&at, 8u << 20);
+#else
+    pthread_attr_setstacksize(&at, 64u << 20);   /* lifted frames live on the host stack */
+#endif
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_t th;
+    int perr = pthread_create(&th, &at, tpchore_main, r);
+    pthread_attr_destroy(&at);
+    if (perr) {
+        /* Chore still owned by caller on failure: it releases + frees it,
+         * and _Release_chore frees the token. Drop our run record. */
+        free(r);
+        return 1;
+    }
+    return 0;
+}
+static void schedule_threadpool_chore_(CPU *c)
+{
+    uint64_t chore = A(0);
+    RET(chore ? tpchore_submit(chore) : 1);
+}
+static void reschedule_threadpool_chore_(CPU *c)
+{
+    /* int _Reschedule_chore(const _Threadpool_chore *): submit the work
+     * object again. Only meaningful after a successful schedule. */
+    uint64_t chore = A(0);
+    if (!chore) RET(1);
+    tpchore_work_t *work = (tpchore_work_t *)(uintptr_t)rd64(chore);
+    if (!work || work->magic != TPCHORE_MAGIC) RET(1);
+    /* tpchore_submit would replace _M_work and leak the old token; the
+     * callback/arg are unchanged, so spawn directly. */
+    uint64_t cb = rd64(chore + 8), arg = rd64(chore + 0x10);
+    if (cb <= 0x10000) RET(1);
+    tpchore_run_t *r = malloc(sizeof *r);
+    if (!r) RET(1);
+    r->cb = cb; r->arg = arg;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+#ifdef W64_LAZY_JIT
+    pthread_attr_setstacksize(&at, 8u << 20);
+#else
+    pthread_attr_setstacksize(&at, 64u << 20);
+#endif
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_t th;
+    int perr = pthread_create(&th, &at, tpchore_main, r);
+    pthread_attr_destroy(&at);
+    if (perr) { free(r); RET(1); }
+    RET(0);
+}
+static void release_threadpool_chore_(CPU *c)
+{
+    uint64_t chore = A(0);
+    if (chore) {
+        tpchore_work_t *work = (tpchore_work_t *)(uintptr_t)rd64(chore);
+        if (work && work->magic == TPCHORE_MAGIC) {
+            wr64(chore, 0);
+            free(work);
+        }
+    }
+    RETV();
+}
 static void concrt_current_thread_id_(CPU *c) { RET((uint32_t)w64_thread_id()); }
 static void context_callback_capture_(CPU *c)
 {
@@ -1174,8 +1285,9 @@ static const w64_export_t sottr_msvcp_exports[] = {
     R("?__ExceptionPtrDestroy@@YAXPEAX@Z", excptr_destroy_),
     R("?__ExceptionPtrCopy@@YAXPEAXPEBX@Z", excptr_copy_),
     R("?__ExceptionPtrToBool@@YA_NPEBX@Z", excptr_tobool_),
-    R("?_Schedule_chore@details@Concurrency@@YAHPEAU_Threadpool_chore@12@@Z", schedule_chore_),
-    R("?_Release_chore@details@Concurrency@@YAXPEAU_Threadpool_chore@12@@Z", release_chore_),
+    R("?_Schedule_chore@details@Concurrency@@YAHPEAU_Threadpool_chore@12@@Z", schedule_threadpool_chore_),
+    R("?_Reschedule_chore@details@Concurrency@@YAHPEBU_Threadpool_chore@12@@Z", reschedule_threadpool_chore_),
+    R("?_Release_chore@details@Concurrency@@YAXPEAU_Threadpool_chore@12@@Z", release_threadpool_chore_),
     R("?GetCurrentThreadId@platform@details@Concurrency@@YAJXZ", concrt_current_thread_id_),
     R("?_CallInContext@_ContextCallback@details@Concurrency@@QEBAXV?$function@$$A6AXXZ@std@@_N@Z", context_callback_call_),
     R("?_Reset@_ContextCallback@details@Concurrency@@AEAAXXZ", context_callback_reset_),

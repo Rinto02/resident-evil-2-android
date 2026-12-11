@@ -219,22 +219,124 @@ static void getpeername_(CPU *c)
 }
 static int map_sockopt(int wlvl, int wopt, int *plvl, int *popt)
 {
-    if (wlvl == 0xFFFF) {
+    if (wlvl == 0xFFFF) { /* SOL_SOCKET (Windows value) */
         *plvl = SOL_SOCKET;
         switch (wopt) {
+        case 0x0001: *popt = SO_DEBUG; return 0;
+        case 0x0002: *popt = SO_ACCEPTCONN; return 0;
         case 0x0004: *popt = SO_REUSEADDR; return 0;
         case 0x0008: *popt = SO_KEEPALIVE; return 0;
+        case 0x0010: *popt = SO_DONTROUTE; return 0;
         case 0x0020: *popt = SO_BROADCAST; return 0;
         case 0x0080: *popt = SO_LINGER; return 0;
+        case 0x0100: *popt = SO_OOBINLINE; return 0;
         case 0x1001: *popt = SO_SNDBUF; return 0;
         case 0x1002: *popt = SO_RCVBUF; return 0;
+        case 0x1003: *popt = SO_SNDLOWAT; return 0;
+        case 0x1004: *popt = SO_RCVLOWAT; return 0;
         case 0x1007: *popt = SO_ERROR; return 0;
         case 0x1008: *popt = SO_TYPE; return 0;
         default: return -1;
         }
     }
-    if (wlvl == IPPROTO_TCP && wopt == 1) { *plvl = IPPROTO_TCP; *popt = TCP_NODELAY; return 0; }
+    if (wlvl == IPPROTO_TCP) {
+        *plvl = IPPROTO_TCP;
+        switch (wopt) {
+        case 1: *popt = TCP_NODELAY; return 0;
+#ifdef TCP_MAXSEG
+        case 4: *popt = TCP_MAXSEG; return 0;
+#endif
+#ifdef TCP_KEEPCNT
+        case 16: *popt = TCP_KEEPCNT; return 0;
+#endif
+#ifdef TCP_KEEPIDLE
+        case 17: *popt = TCP_KEEPIDLE; return 0;
+#endif
+#ifdef TCP_KEEPINTVL
+        case 18: *popt = TCP_KEEPINTVL; return 0;
+#endif
+        default: return -1;
+        }
+    }
+    if (wlvl == IPPROTO_IP) {
+        *plvl = IPPROTO_IP;
+        switch (wopt) {
+        case 2: *popt = IP_HDRINCL; return 0;
+        case 3: *popt = IP_TOS; return 0;
+        case 4: *popt = IP_TTL; return 0;
+        case 9: *popt = IP_MULTICAST_IF; return 0;
+        case 10: *popt = IP_MULTICAST_TTL; return 0;
+        case 11: *popt = IP_MULTICAST_LOOP; return 0;
+        case 12: *popt = IP_ADD_MEMBERSHIP; return 0;
+        case 13: *popt = IP_DROP_MEMBERSHIP; return 0;
+#ifdef IP_PKTINFO
+        case 19: *popt = IP_PKTINFO; return 0;
+#endif
+        default: return -1;
+        }
+    }
+    if (wlvl == IPPROTO_IPV6) {
+        *plvl = IPPROTO_IPV6;
+        switch (wopt) {
+        case 4: *popt = IPV6_UNICAST_HOPS; return 0;
+        case 9: *popt = IPV6_MULTICAST_IF; return 0;
+        case 10: *popt = IPV6_MULTICAST_HOPS; return 0;
+        case 11: *popt = IPV6_MULTICAST_LOOP; return 0;
+        case 12: *popt = IPV6_ADD_MEMBERSHIP; return 0;
+        case 13: *popt = IPV6_DROP_MEMBERSHIP; return 0;
+#ifdef IPV6_RECVPKTINFO
+        case 19: *popt = IPV6_RECVPKTINFO; return 0;
+#endif
+        case 27: *popt = IPV6_V6ONLY; return 0;
+        default: return -1;
+        }
+    }
     return -1;
+}
+/* WSAPROTOCOL_INFOA/W for SO_PROTOCOL_INFOA (0x2004) / SO_PROTOCOL_INFOW (0x2005).
+ * libuv's uv__winsock_init() queries this on a fresh AF_INET and AF_INET6 socket and
+ * treats any failure as fatal (uv_fatal_error "getsockopt", WSAENOPROTOOPT 10042 when
+ * unmapped); it only reads dwServiceFlags1 & XP1_IFS_HANDLES (0x20000). We report
+ * non-IFS handles so libuv uses the overlapped WSARecv/WSASend path we implement,
+ * not ReadFile/WriteFile on sockets. */
+static int fill_protocol_info(int fd, uint8_t *buf, int cap, int wide)
+{
+    int need = wide ? 628 : 372;
+    if (!buf || cap < need) { t_wsa_err = 10014; return -1; }
+    memset(buf, 0, (size_t)need);
+    int type = SOCK_STREAM; socklen_t tl = sizeof type;
+    getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &tl);
+    struct sockaddr_storage ss; socklen_t sl = sizeof ss;
+    int fam = AF_INET;
+    if (getsockname(fd, (struct sockaddr *)&ss, &sl) == 0) fam = ss.ss_family;
+    int proto = (type == SOCK_DGRAM) ? IPPROTO_UDP : IPPROTO_TCP;
+#ifdef SO_PROTOCOL
+    int p = 0; socklen_t pl2 = sizeof p;
+    if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &p, &pl2) == 0 && p) proto = p;
+#endif
+    uint32_t *u = (uint32_t *)buf;
+    u[0] = 0x00000006;              /* dwServiceFlags1: XP1_GUARANTEED_DELIVERY|XP1_GUARANTEED_ORDER, no XP1_IFS_HANDLES */
+    u[4] = 1;                       /* dwProviderFlags: PFL_RECOMMENDED_PROTO_ENTRY */
+    u[9] = 1;                       /* dwCatalogEntryId */
+    u[10] = 1;                      /* ProtocolChain.ChainLen */
+    u[11] = 1;                      /* ProtocolChain.ChainEntries[0] */
+    u[18] = 2;                      /* iVersion */
+    u[19] = (uint32_t)posix_af_to_win(fam); /* iAddressFamily */
+    u[20] = (fam == AF_INET6) ? 28 : 16;    /* iMaxSockAddr */
+    u[21] = (fam == AF_INET6) ? 28 : 16;    /* iMinSockAddr */
+    u[22] = (uint32_t)type;         /* iSocketType */
+    u[23] = (uint32_t)proto;        /* iProtocol */
+    u[26] = 0;                      /* iNetworkByteOrder: BIGENDIAN */
+    u[28] = 0xFFFFFFFFu;            /* dwMessageSize: no limit */
+    const char *name = (fam == AF_INET6) ? "MSAFD Tcpip [TCP/IPv6]" : "MSAFD Tcpip [TCP/IPv4]";
+    if (type == SOCK_DGRAM) name = (fam == AF_INET6) ? "MSAFD Tcpip [UDP/IPv6]" : "MSAFD Tcpip [UDP/IPv4]";
+    if (wide) {
+        uint16_t *w = (uint16_t *)(buf + 116);
+        for (int i = 0; name[i]; i++) w[i] = (uint8_t)name[i];
+    } else {
+        strcpy((char *)buf + 116, name);
+    }
+    return need;
 }
 static void setsockopt_(CPU *c)
 {
@@ -245,10 +347,31 @@ static void setsockopt_(CPU *c)
 }
 static void getsockopt_(CPU *c)
 {
+    int fd = (int)A(0), wlvl = AI(1), wopt = AI(2);
+    int cap = A(4) ? (int)rd32(A(4)) : 0;
+    if (wlvl == 0xFFFF && (wopt == 0x2004 || wopt == 0x2005)) { /* SO_PROTOCOL_INFOA/W */
+        int n = fill_protocol_info(fd, AP(3), cap, wopt == 0x2005);
+        if (n < 0) RET(SOCKET_ERROR);
+        if (A(4)) wr32(A(4), (uint32_t)n);
+        RET(0);
+    }
+    if (wlvl == 0xFFFF && wopt == 0x2003) { /* SO_MAX_MSG_SIZE */
+        if (AP(3) && cap >= 4) wr32(A(3), 0xFFFFFFFFu);
+        if (A(4)) wr32(A(4), 4);
+        RET(0);
+    }
     int pl, po;
-    if (map_sockopt(AI(1), AI(2), &pl, &po) < 0) { t_wsa_err = 10042; RET(SOCKET_ERROR); }
-    socklen_t sl = A(4) ? (socklen_t)rd32(A(4)) : 0;
-    if (getsockopt((int)A(0), pl, po, AP(3), &sl) < 0) { t_wsa_err = errno_to_wsa(errno); RET(SOCKET_ERROR); }
+    if (map_sockopt(wlvl, wopt, &pl, &po) < 0) {
+        /* Unknown/Win-only option: report a zero int instead of WSAENOPROTOOPT.
+         * libuv treats getsockopt failure during init as fatal, and other callers
+         * (curl, EOS) probe options we do not model; zero is the benign answer. */
+        w64_log("[wsa] getsockopt(fd=%d level=%d opt=0x%x) unmapped -> 0", fd, wlvl, wopt);
+        if (AP(3) && cap >= 4) wr32(A(3), 0);
+        if (A(4)) wr32(A(4), 4);
+        RET(0);
+    }
+    socklen_t sl = (socklen_t)cap;
+    if (getsockopt(fd, pl, po, AP(3), &sl) < 0) { t_wsa_err = errno_to_wsa(errno); RET(SOCKET_ERROR); }
     if (A(4)) wr32(A(4), (uint32_t)sl);
     RET(0);
 }

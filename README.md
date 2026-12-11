@@ -2,91 +2,75 @@
   <img src="docs/icon_512.png" width="128" alt="Shadow of the Tomb Raider Android Icon" />
 </p>
 
-# Shadow of the Tomb Raider — Android ARM64 (Clean-Room Lazy JIT & Self-Build AOT)
+# Shadow of the Tomb Raider — Android ARM64 (Lazy JIT)
 
 **[Deutsch (README.de.md)](README.de.md)**
 
-A clean-room x86-64 → ARM64 recompilation runtime for **Shadow of the Tomb Raider** (PC Steam **DirectX 11 non-RT** branch, AppID `750920`) on Android — offering **both** a prebuilt 100% clean-room **Lazy JIT APK** and a reproducible **Self-Build ARM64 AOT APK** path (with automatic Lazy-JIT fallback). No Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or release APK.
+A native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam, AppID `750920`, DirectX 11) built on an on-device x86-64 → ARM64 Cranelift Lazy JIT plus a clean-room Win64 runtime. No Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or the APK — you supply your own legally owned PC copy.
 
-> **Legal Notice:** You must own a legal PC copy of *Shadow of the Tomb Raider* (Steam, DX11 via -nolauncher). The APK contains only open-source engine/runtime code and compiles functions on-device from your own `SOTTR.exe` into a persistent local cache.
+> **Legal Notice:** You must own a legal PC copy of *Shadow of the Tomb Raider*. The APK contains only open-source runtime/JIT code and compiles functions on-device from your own `SOTTR.exe` into a persistent local cache. The game is launched with `-nolauncher` and DX11 forced in config.
 
-## Android ARM64 Hardware Screenshots (AYN Odin3 · Adreno 830 & Galaxy Tab S8 Ultra · Adreno 730)
+## Current Status (2026-12-11) — BOOTING, NOT PLAYABLE YET
 
-| Playable 3D Gas Station (`59.8 fps` · Odin3 720p Balanced) | MIZOIL Interior & Flashlight (`59.8 fps` · Odin3 720p Balanced) |
-|---|---|
-| ![Gas Station 3D Gameplay](docs/images/android-gas-station-3d.jpg) | ![Gas Station Flashlight Interior](docs/images/android-gas-station-flashlight.jpg) |
+**The game boots and renders its opening logos on real hardware.** Menu and gameplay are **not yet verified** — the current build crashes shortly after the logo screen. This is an active bring-up, not a finished port. There are no verified FPS numbers yet; any performance claims from the upstream runtime this project was forked from do **not** apply to this game and have been removed from these docs.
 
-| Galaxy Tab S8 Ultra (`30.0 fps` locked · Adreno 730 · Turnip 26) | Native 720p High (`50.5 fps` · Odin3 4 GB Tex) |
-|---|---|
-| ![Tab S8 Ultra Gas Station 30 FPS](docs/images/android-tabs8u-gas-station-30fps.jpg) | ![Gas Station 720p High](docs/images/android-gas-station-high.jpg) |
+### Verified on device (2026-12-11)
 
-| Verified `8.00 GB` VRAM & Graphics Settings | Bilingual Android Launcher (DE / EN) |
-|---|---|
-| ![Graphics VRAM Settings](docs/images/android-graphics-vram.jpg) | ![Android Launcher](docs/images/android-launcher-de.jpg) |
+- **Device:** Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37)
+- **Build:** v0.3.9, Lazy JIT `sottrjit-v4`, 540p / low preset / 30 FPS cap, system Vulkan driver (bundled Turnip fell back on Adreno 825; a custom Turnip v27 A8xx driver is the known-good selection on this device)
+- **Evidence:** screenshot of the Square Enix / Eidos Montréal / Crystal Dynamics / Nixxes logo screen rendered by the game, plus device log (`sottr-log-20261211-225606`)
+- **Reached so far:** game import (~37.8 GB), JIT cache grown to 22,271 compiled functions (of ~88,490 in `SOTTR.exe`; functions compile on demand and persist between launches), D3D11 device creation via DXVK-Native, window + swapchain creation, first `Present`, shader/input-layout creation, audio init, opening logos
+- **Current blocker:** crash after the logos in a SteamFriends call (`SteamFriends015#7`, guest `0x140fd91c0`) — fix in progress
+- **Not yet verified:** main menu, gameplay, FPS/thermals, saves, controls, audio quality
 
-> **Hardware Verification (`v0.3.2`):**
-> - **AYN Odin3 (Snapdragon 8 Elite · Adreno 830 · 16 GB RAM · Android 15 · System Vulkan):** **`59.7–59.8 fps`** at **720p Low**, **`58.9–59.8 fps`** at **720p Balanced** (Default: `3 GB` High textures, HBAO+, SSR, SSSS, Contact Shadows, `75–78%` GPU @ `1050 MHz`, `thermal_pwrlevel=0`), **`55.6–56.4 fps`** at **900p Balanced** (`p99 19.0 ms`, `thermal_pwrlevel=2`), and **`50.3–50.5 fps`** at **720p High** (`4 GB` textures, Native 100%, `thermal_pwrlevel=0`).
-> - **Samsung Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1 · Adreno 730 · 8 GB RAM · Android 16 · Auto Mesa Turnip 26):** **`29.7–30.0 fps`** out of the box at **1080p Balanced** (`1920×1200` → `1920×1080`, `68%` GPU @ `734 MHz`, `3.68 GB` PSS, `0/1000` AAudio underruns across a 2+ min live MIZOIL flashlight soak), **`29.2–30.0 fps`** at **900p Balanced** even under sustained `599–640 MHz` thermal clamp (`-41%` GPU frame time vs `v0.3.1`), and **locked `30.0 fps`** across 1,200 consecutive frames at **720p Low** (`thermal_pwrlevel=0`, even holding `30.0 fps` at worst-case `492 MHz` `pwrlevel=6` clamp).
+### Boot progress timeline (2026-12-11)
 
-## Performance, Thermals & Efficiency
+Each step was found from device logs + static analysis of `SOTTR.exe`, fixed, and re-tested on the device above:
 
-Measured on real Android ARM64 hardware during live 3D Gas Station & MIZOIL flashlight gameplay (SD-card 23.5 GB PAK on Tab S8 Ultra; internal storage on Odin3; `0/1000` AAudio underruns across every profile):
-
-| Device / SoC / Driver | Resolution & Preset | Sustained FPS | Frame Time (`p50` / `p99`) | GPU Load & Clock | Thermal State | Memory (PSS / RSS) |
-|---|---|---|---|---|---|---|
-| **AYN Odin3** (SD 8 Elite · Adreno 830 · System) | **720p Low** (`1280×720`) | **59.7–59.8 fps** | `16.5 / 21.3 ms` | `59%` @ `1050 MHz` | `thermal_pwrlevel=0` (unthrottled) | — |
-| **AYN Odin3** (SD 8 Elite · Adreno 830 · System) | **720p Balanced** *(12+ GB Default)* | **58.9–59.8 fps** | `16.5 / 19.8–21.8 ms` | `75–78%` @ `1050 MHz` | `thermal_pwrlevel=0` (unthrottled) | `3.35 GB` VRAM |
-| **AYN Odin3** (SD 8 Elite · Adreno 830 · System) | **900p Balanced** (`1600×896`) | **55.6–56.4 fps** | `17.7 / 19.0 ms` | `99%` @ `967 MHz` | `thermal_pwrlevel=2` (mild) | — |
-| **AYN Odin3** (SD 8 Elite · Adreno 830 · System) | **720p High** *(Native 100%, 4 GB tex)* | **50.3–50.5 fps** | `19.8 / 20.5 ms` | `99%` @ `1100 MHz` | `thermal_pwrlevel=0` (unthrottled) | — |
-| **Galaxy Tab S8 Ultra** (SD 8 Gen 1 · Adreno 730 · Turnip 26) | **1080p Balanced** *(8 GB ≥2400px Default)* | **29.7–30.0 fps** *(2+ min soak)* | `~33.3 ms` | `68%` @ `734 MHz` | Sustained (no thermal drop) | `3.68 GB` / `3.02 GB` |
-| **Galaxy Tab S8 Ultra** (SD 8 Gen 1 · Adreno 730 · Turnip 26) | **900p Balanced** (`1600×1000` → `1600×900`) | **29.2–30.0 fps** | `31.4 ms` GPU span | `599–640 MHz` | Holds ~30 fps under sustained clamp | — |
-| **Galaxy Tab S8 Ultra** (SD 8 Gen 1 · Adreno 730 · Turnip 26) | **720p Low** (`1280×800`) | **30.0 fps locked** *(1,200/1,200)* | `33.3 / 33.7–34.3 ms` | `75–77%` @ `599–791 MHz` | `thermal_pwrlevel=0` (also `30.0 fps` @ `492 MHz` `pwrlevel=6`) | `3.48 GB` / `2.90 GB` |
-
-**Why it stays cool & sustained on mobile SoCs:**
-- **Mobile Thermal CPU Cap (`v0.3.5`, `w64_reported_cpus()`):** Exposes **`4` CPUs at 30 FPS** (and max `6` at 60 FPS on all-big 8-core Oryon SoCs like Snapdragon 8 Elite / Gen 5, `4/8` on SD 8 Gen 1), preventing 8-worker all-core boost while cutting kernel `sys` CPU from `273% → 96%`.
-- **Adaptive `Sleep(0)` Idle Backoff & Zero-Spin 30 FPS Pacer (`v0.3.5`):** Replaces tight `sched_yield()` busy-spins with `100–300 µs` backoff + zero-spin `clock_nanosleep` at 30 FPS (`dxvk.numCompilerThreads = 2`, `60 Hz` display hint), cutting big-core clocks from **`2496 MHz → 1209–1440 MHz` (`-42%` to `-52%`)** on Galaxy Tab S8 Ultra.
-- **Zero-Syscall `_setjmp`/`_longjmp` & Lock-Free Futex Sync (`v0.3.2`):** Avoids Bionic's `SYS_rt_sigprocmask` syscall on every Win64 C++ EH entry and fiber switch, cutting kernel `sys` CPU by another `-79%` (`224% → 145%`) and tripling idle CPU headroom (`86% → 248%`).
-- **Mobile TBDR & Render-Pass-Aware Flush (`HP_DXVK_RP_SAFE_FLUSH=1`):** Eliminates mid-pass GMEM tile splits (`rps: 88 → 51–62`, color loads `64 → 29–36`, depth loads `46 → 19–25`, fullscreen `LOAD_OP_DONT_CARE` `1 → 14–15`/frame), cutting DDR bandwidth and GPU power draw (`-41%` GPU frame time at 900p Balanced vs `v0.3.1`).
-
-See [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md) for the full verification ledger.
+1. Version-info check (`GetFileVersionInfo`/`VerQueryValue`) — real VERSION implementation
+2. PEB LoaderLock NULL crash — real critical sections
+3. D3D11 device created via DXVK-Native 1.9.2b
+4. DLC/bigfile scan hang — MSVCP stream `setstate`/`clear`, `_Ipfx`, `sgetc`/`snextc` semantics
+5. `_Schedule_chore` PPL task crash — non-polymorphic `_Threadpool_chore` handling
+6. "No display adapter installed" exit — SetupDi PCI enumeration (`SPDRP_CLASS=Display`, exact HardwareID match) and hex stream formatting (`setw`/`uppercase`) so the game constructs the correct adapter ID
+7. In-game NxApp launcher bitmap gate — real `GetObjectW` + auto-Enter (Play)
+8. Game window + swapchain created (2772×1280 native, 960×448 at 540p)
+9. Steam language NULL crash — `SteamUtils` slot 23 returns `"english"`, NULL-safe string functions
+10. Shader crash — real `D3DGetInputSignatureBlob` + D3DCompiler batch (blob parts, strip, reflection)
+11. libuv fatal errors — missing ntdll entry points, `INTERNET` permission for socket creation, `SO_PROTOCOL_INFO` getsockopt
+12. **Opening logos rendered** ← current state; SteamFriends crash next
 
 ## Architecture
-- **On-Device Cranelift ARM64 Lazy JIT (`jit/`, `sottrjit-v4`):** `iced-x86` decoder + Cranelift `0.138` ARM64 backend with automatic mega-function chunk splitting (`MAX_INSNS = 4096`), full live `XMM0–XMM15` NEON vectorization, inline `LOCK`/atomic RMW/CAS, fused `CMP`/`TEST` branches, ARM64 x86-TSO acquire/release ordering default ON (`SE64_JIT_TSO=3`), per-thread L1 `CodeTable` cache, W^X 4 MiB slabs, Win64 SEH (`eh64.c`), cross-frame `setjmp`/`longjmp`, and persistent disk code cache (auto-cleaning older cache versions).
-- **Direct3D 11 → Vulkan (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`):** DXVK-Native `1.9.2b` with mobile TBDR optimizations (`VK_ATTACHMENT_STORE_OP_NONE` read-only depth, opaque fullscreen `LOAD_OP_DONT_CARE`, subpass dependency narrowing, `NO_ROBUST`/`NO_INVPOS`, `d3d11.floatControls = False`, `d3d11.relaxedBarriers = True`, `dxgi.maxFrameLatency = 3`, precision monotonic `30/60 FPS` frame pacer, Adreno UMA `VK_EXT_memory_budget` fallback, mega-compute guard, zero-copy `ID3D11DeviceContext` fast paths, `libadrenotools` Auto-Turnip 26 on Adreno 6xx & legacy-Vulkan `< 1.3` Adreno 7xx + System on Adreno 7xx `>= 1.3`/8xx & Mali + Custom `.zip`/`.so` import).
-- **Win64 Runtime (`runtime/src/`):** Big.LITTLE performance-core CPU reporting (`w64_reported_cpus()`), lock-free atomic+futex SRW locks, `H_EVENT`, and recursive `CRITICAL_SECTION`, real per-thread Win32 message queues (`PostThreadMessageW`), thread-safe `sottr_config.ini` INI persistence (`game_overlay/` COW with `DirectX11` guard), RAM-aware `SetupDi`/`D3DKMT` VRAM reporting (`8.00 GB` on 12+ GB / `3.00 GB` on 8 GB), WASAPI 48 kHz stereo float → SDL3 AAudio, native XInput + Raw Input, and offline async `ISteamRemoteStorage014` saves in `Android/media/ch.plum.sottrrecomp/saves/`.
-- **Storage, Presets & Lifecycle (`Launcher.java`, `SottrActivity.java`, `GameImporter.java`):** Automatically detects removable SD cards (`getExternalFilesDirs`) for the ~23.5 GB `bigfile.000.tiger`, supports SAF folder import, ZIP/ZIP64 packs, USB/SD copy, `Low / Balanced / High` presets, `540p / 720p / 900p / 1080p / Native` scaling, isolated `:game` process for clean restarts without Force-Stop, 1-Tap Copy Log, and **Export Log (GitHub)** via Android SAF (`ACTION_CREATE_DOCUMENT`).
+
+- **CPU:** On-device x86-64 → ARM64 Cranelift Lazy JIT (`jit/`, `libsottrjit.a`, `sottrjit-v4`) with persistent disk code cache. `SOTTR.exe` is ~38 MB with ~88,490 functions, SSE2/XMM only (no AVX), which the JIT covers. Functions compile as the game reaches them; the cache persists across launches and APK updates.
+- **Graphics:** Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK is only the D3D11→Vulkan translation layer; game CPU code runs as native ARM64.
+- **Audio:** WASAPI → SDL3 AAudio (init reached; quality unverified).
+- **Input:** XInput + Win32 raw input, touch overlay (`PadView.java`) — unverified in gameplay.
+- **Win64 runtime:** Clean-room implementations in `runtime/src/` (kernel32/user32/MSVCP/UCRT/Steam/EOS-offline/Bink stubs and semantics as needed by this game). Steam is faked offline (AppID `750920`); EOS runs offline/no-platform.
+- **Launcher:** Import game folder/ZIP, resolution/preset/FPS/driver selection, custom Vulkan driver import, log export. APKs are stable-signed so updates install in place without re-copying game data.
 
 ## Required PC Files
-Switch your Steam copy to the **`dx11_non-rt`** beta branch (DirectX 11, non-raytraced) and provide your PC folder containing at minimum:
-- `SOTTR.exe` (~150.7 MB, DX11 non-RT build)
-- `bigfile.000.tiger` (~23.0 GB) + any `patch_*.pak` and `sottr_config_default.ini`
 
-## Building from Source (Docker — Linux, macOS & Windows/WSL2)
+Your own PC install folder containing at minimum:
+- `SOTTR.exe` (~38 MB, x86-64)
+- The `.tiger` bigfile archives (full import is ~37.8 GB)
 
-### Option A: Clean-Room Lazy JIT APK (Zero PC Game Files Needed)
+## Building from Source
+
+CI builds the Lazy JIT APK via GitHub Actions (`.github/workflows/build-lazy-apk.yml`) and uploads it as the `shadow-of-the-tomb-raider-android-lazy-apk` artifact. Local Docker build:
+
 ```sh
 ./build.sh --lazy
 ```
-Outputs a 16-KiB-aligned, v2+v3-signed clean-room ARM64 APK (`0` lifted symbols) to `out/ResidentEvil2-Android-Lazy-<version>.apk` alongside `out/SHA256SUMS.txt`.
-
-### Option B: Self-Build ARM64 AOT APK (With Automatic Lazy-JIT Fallback)
-Precompiles all `.pdata` functions of your legally owned `SOTTR.exe` (~314,000 functions, streamed in `< 2 GB` host RAM) into an ASLR-safe relocatable ARM64 AOT bundle (`sottrjit-v4-aarch64-aot-c<caps>-t3-<sha16>.bin`) embedded inside your personal APK — eliminating first-launch and in-game JIT compilation stutters while keeping full `sottrjit-v4` Lazy-JIT fallback for any unharvested targets. **Never share or redistribute AOT APKs compiled from your game copy:**
-
-```sh
-# Portable ARMv8-A AOT (runs on every ARM64 Android device):
-./build.sh --aot "/path/to/Shadow of the Tomb Raider"
-# Shorthand (folder, ZIP, or SOTTR.exe):
-./build.sh "/path/to/Shadow of the Tomb Raider"
-
-# Optional: enable ARMv8.1+ LSE/FP16/DotProd instructions for modern Snapdragon 8 Gen 1/2/3/Elite:
-./build.sh --aot "/path/to/Shadow of the Tomb Raider" --caps 7
-```
-Outputs a 16-KiB-aligned, v2+v3-signed personal APK to `out/ResidentEvil2-Android-AOT-<version>.apk` alongside `out/SHA256SUMS.txt`. Temporary `assets/aot/` files are removed automatically when the build exits so your checkout remains 100% clean-room.
 
 Run the clean-tree check before committing:
+
 ```sh
 python3 tools/audit_clean_tree.py
 ```
 
 ## License
-Original runtime, JIT glue, Android launcher, and tools are licensed under the [MIT License](LICENSE). Third-party dependencies fetched at build time (`dxvk-native`, `SDL3`, `libadrenotools`, `Mesa Turnip`, `Cranelift`, `iced-x86`) retain their respective open-source licenses.
+
+Original runtime, JIT glue, Android launcher, and tools are licensed under the [MIT License](LICENSE). This project was forked from an earlier MIT-licensed Android recompilation runtime and adapted for this game. Third-party dependencies fetched at build time (`dxvk-native`, `SDL3`, `libadrenotools`, `Mesa Turnip`, `Cranelift`, `iced-x86`) retain their respective open-source licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+See [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md) for the verification ledger.

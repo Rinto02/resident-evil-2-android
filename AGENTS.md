@@ -1,22 +1,37 @@
-# Project: resident-evil-2-android
+# Project: shadow-of-the-tomb-raider-android
 
-Clean-room on-device static/lazy recompilation of **Shadow of the Tomb Raider** (PC Steam, DirectX 11 non-RT branch, AppID `750920`) for Android ARM64 (`ch.plum.sottrrecomp`).
+Native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam, AppID `750920`, DirectX 11, `-nolauncher`) for Android ARM64 (`ch.plum.sottrrecomp`), forked from an earlier MIT-licensed Android recompilation runtime and adapted for this game.
 
-- **CPU**: Rust `iced-x86` + Cranelift ARM64/x86-64 Lazy JIT (`jit/`, `libsottrjit.a`) with automatic mega-function chunk splitting (`MAX_INSNS = 4096`) and persistent disk code cache (`sottrjit-v1-<arch>-<sha16>.bin`).
-- **Graphics**: Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan.
-- **Audio**: WASAPI (`runtime/src/wasapi.c`) → SDL3 AAudio/OpenSLES low-latency float stream.
-- **Input**: XInput 1.3/1.4 (`runtime/src/xinput.c`) + Win32 Raw Input / mouse / keyboard (`runtime/src/user32.c`), hardware gamepads + SOTTR touch overlay (`PadView.java`).
-- **Win64 Runtime**: Own portable Win64 runtime (`runtime/src/*.c`), SOTTR engine additions (`runtime/src/engine_compat.c`: ABI-exact `CONCRT140.dll` `_Concurrent_queue_base_v4`, `amd_ags_x64.dll`, `SETUPAPI`, `HID`, `DINPUT8`, `IMM32`, `WINHTTP`, `UCRT`), transparent SteamStub 3.1 OEP restore, read-only-safe `game_overlay` COW redirection, offline `ISteamRemoteStorage014` save persistence.
+## Current status (2026-12-11)
 
-## Legal & Clean-Room Boundary
-- **Zero copyrighted game files** in git or in the APK. Users supply their own legally owned PC copy of Shadow of the Tomb Raider (DX11 non-RT branch: `SOTTR.exe` + `bigfile.000.tiger`).
+- **Booting, not playable yet.** Opening logos render on the test device; main menu and gameplay are **unverified**. Current blocker: crash after logos at `SteamFriends015#7`.
+- **Test device:** Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12/256 GB · Android 17 (API 37). Known-good Vulkan selection: custom Turnip v27 A8xx (bundled Turnip falls back to system driver on Adreno 825).
+- Never claim menu/gameplay/FPS without device evidence. Status/benchmark data inherited from the upstream fork does not apply to this game — do not re-add it to docs.
+- Order of work: boot (menu) → gameplay → FPS/heat → saves/audio/controls.
+- Diagnose from device logs + static analysis of `SOTTR.exe`; batch fixes; no guess-commits.
+
+## Architecture
+
+- **CPU**: Rust `iced-x86` + Cranelift ARM64 Lazy JIT (`jit/`, `libsottrjit.a`, `sottrjit-v4`) with persistent disk code cache. `SOTTR.exe` is ~38 MB / ~88,490 functions, SSE2/XMM only.
+- **Graphics**: Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK is only the D3D11→Vulkan layer; CPU code is native ARM64. No Wine/Box64/emulator.
+- **Audio**: WASAPI (`runtime/src/wasapi.c`) → SDL3 AAudio.
+- **Input**: XInput (`runtime/src/xinput.c`) + Win32 raw input (`runtime/src/user32.c`) + touch overlay (`PadView.java`).
+- **Win64 runtime**: Clean-room implementations in `runtime/src/`, adapted for this game (MSVCP/UCRT semantics, SetupDi display enumeration, D3DCompiler blobs/reflection, libuv ntdll/Winsock surface, offline-faked Steam AppID `750920`, EOS offline).
+
+## Legal & clean-room boundary
+
+- **Zero copyrighted game files** in git or in the APK. Users supply their own legally owned PC copy (`SOTTR.exe` + `.tiger` bigfiles, ~37.8 GB import).
 - Never commit `build/`, `work/`, `out/`, `third_party/`, `ref/`, `gen/`, `jit/target/`, `.exe`, `.dll`, `.pak`, `.so`, `.apk`, `.keystore`, or private LAN IPs/hostnames.
 - Always run `python3 tools/audit_clean_tree.py` before committing.
+- APK signing must stay stable (keystore in CI secrets) so updates install in place without re-copying game data. Do not rotate/delete those secrets.
 
 ## Build
-- Clean-room ARM64 APK (Docker): `./build.sh --lazy` → `out/ResidentEvil2-Android-Lazy-<ver>.apk`
+
+- CI: GitHub Actions `.github/workflows/build-lazy-apk.yml` → artifact `shadow-of-the-tomb-raider-android-lazy-apk`.
+- Local Docker: `./build.sh --lazy`
 - Linux x86-64 host build: `sh tools/build_host_lazy.sh` → `build/host-lazy/sottr-lazy`
 - Native Android `.so` only: `ANDROID_SDK=/sdk W64_LAZY_JIT=1 sh tools/build_android_so.sh`
 
-## Android Localization
+## Android localization
+
 - Every launcher, importer, progress, and error string must be localized in both `android/app/src/main/res/values/strings.xml` (English default) and `android/app/src/main/res/values-de/strings.xml` (German).

@@ -717,12 +717,63 @@ static void ostream_write_(CPU *c)
     if (s && n > 0) ostream_put_bytes(c, self, s, (size_t)n);
     RET(self);
 }
-static void ostream_ins_i16_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%hd", (short)A(1)); ostream_put_bytes(c, A(0), b, (size_t)n); RET(A(0)); }
-static void ostream_ins_u16_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%hu", (unsigned short)A(1)); ostream_put_bytes(c, A(0), b, (size_t)n); RET(A(0)); }
-static void ostream_ins_i32_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%d", AI(1)); ostream_put_bytes(c, A(0), b, (size_t)n); RET(A(0)); }
-static void ostream_ins_u32_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%u", AU(1)); ostream_put_bytes(c, A(0), b, (size_t)n); RET(A(0)); }
-static void ostream_ins_i64_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%lld", (long long)A(1)); ostream_put_bytes(c, A(0), b, (size_t)n); RET(A(0)); }
-static void ostream_ins_u64_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%llu", (unsigned long long)A(1)); ostream_put_bytes(c, A(0), b, (size_t)n); RET(A(0)); }
+/* Formatted integer insertion honoring ios_base state: _Fmtfl (+0x18),
+ * _Wide (+0x28), _Fillch (+0x58). MSVC fmtflags: uppercase 0x4,
+ * showbase 0x8, showpos 0x20, left 0x40, right 0x80, internal 0x100,
+ * dec 0x200, oct 0x400, hex 0x800, boolalpha 0x4000.
+ * The game builds its display-adapter HardwareID with
+ * hex/uppercase/setw/setfill('0') and wstring-compares it against
+ * SPDRP_HARDWAREID; decimal-only insertion made that compare always
+ * fail ("No display adapter installed"). */
+typedef struct { char core[80]; size_t len, prefix, pad, pad_at; } fmt_int_t;
+static void fmt_int_build(fmt_int_t *f, uint64_t ios, int is_signed, int64_t sv, uint64_t uv)
+{
+    uint32_t fl = ios ? rd32(ios + 0x18) : 0x0201;
+    int base = (fl & 0x800) ? 16 : (fl & 0x400) ? 8 : 10;
+    char dig[64]; size_t nd = 0;
+    if (base == 10 && is_signed && sv < 0) uv = (uint64_t)(-(sv + 1)) + 1;
+    uint64_t v = uv;
+    if (!v) dig[nd++] = '0';
+    while (v) {
+        unsigned d = (unsigned)(v % (uint64_t)base);
+        dig[nd++] = (char)(d < 10 ? '0' + d : ((fl & 0x4) ? 'A' : 'a') + (d - 10));
+        v /= (uint64_t)base;
+    }
+    size_t n = 0;
+    if (base == 10 && is_signed && sv < 0) f->core[n++] = '-';
+    else if (base == 10 && (fl & 0x20)) f->core[n++] = '+';
+    if ((fl & 0x8) && base == 16 && uv) { f->core[n++] = '0'; f->core[n++] = (fl & 0x4) ? 'X' : 'x'; }
+    else if ((fl & 0x8) && base == 8 && uv) f->core[n++] = '0';
+    f->prefix = n;
+    while (nd) f->core[n++] = dig[--nd];
+    f->core[n] = 0; f->len = n;
+    int64_t width = ios ? (int64_t)rd64(ios + 0x28) : 0;
+    f->pad = (width > (int64_t)n) ? (size_t)(width - (int64_t)n) : 0;
+    f->pad_at = (fl & 0x40) ? n : (fl & 0x100) ? f->prefix : 0;
+}
+static void ostream_ins_int(CPU *c, int is_signed, int64_t sv, uint64_t uv)
+{
+    uint64_t self = A(0), ios = stream_get_ios(self);
+    fmt_int_t f; fmt_int_build(&f, ios, is_signed, sv, uv);
+    char fill = ios ? (char)rd8(ios + 0x58) : ' ';
+    if (!fill) fill = ' ';
+    char pad[64]; size_t done = 0;
+    ostream_put_bytes(c, self, f.core, f.pad_at);
+    while (done < f.pad) {
+        size_t chunk = f.pad - done > sizeof pad ? sizeof pad : f.pad - done;
+        memset(pad, fill, chunk);
+        ostream_put_bytes(c, self, pad, chunk);
+        done += chunk;
+    }
+    ostream_put_bytes(c, self, f.core + f.pad_at, f.len - f.pad_at);
+    RET(self);
+}
+static void ostream_ins_i16_(CPU *c) { ostream_ins_int(c, 1, (short)A(1), (uint16_t)A(1)); }
+static void ostream_ins_u16_(CPU *c) { ostream_ins_int(c, 0, 0, (uint16_t)A(1)); }
+static void ostream_ins_i32_(CPU *c) { ostream_ins_int(c, 1, AI(1), (uint32_t)AI(1)); }
+static void ostream_ins_u32_(CPU *c) { ostream_ins_int(c, 0, 0, AU(1)); }
+static void ostream_ins_i64_(CPU *c) { ostream_ins_int(c, 1, (int64_t)A(1), A(1)); }
+static void ostream_ins_u64_(CPU *c) { ostream_ins_int(c, 0, 0, A(1)); }
 static void ostream_ins_f32_(CPU *c)
 {
     uint64_t ios = stream_get_ios(A(0));
@@ -1050,13 +1101,30 @@ static void wostream_write_(CPU *c)
     if (s && n > 0) wostream_put_chars(c, self, s, (size_t)n);
     RET(self);
 }
+static void wostream_ins_int(CPU *c, int is_signed, int64_t sv, uint64_t uv)
+{
+    uint64_t self = A(0), ios = stream_get_ios(self);
+    fmt_int_t f; fmt_int_build(&f, ios, is_signed, sv, uv);
+    uint16_t fill = ios ? rd16(ios + 0x58) : (uint16_t)' ';
+    if (!fill) fill = (uint16_t)' ';
+    uint16_t pad[64]; size_t done = 0;
+    wostream_put_ascii(c, self, f.core, f.pad_at);
+    while (done < f.pad) {
+        size_t chunk = f.pad - done > 64 ? 64 : f.pad - done;
+        for (size_t i = 0; i < chunk; i++) pad[i] = fill;
+        wostream_put_chars(c, self, pad, chunk);
+        done += chunk;
+    }
+    wostream_put_ascii(c, self, f.core + f.pad_at, f.len - f.pad_at);
+    RET(self);
+}
 static void wostream_ins_bool_(CPU *c) { char b[8]; int n = snprintf(b, sizeof b, "%d", (A(1) & 0xFF) ? 1 : 0); wostream_put_ascii(c, A(0), b, (size_t)n); RET(A(0)); }
-static void wostream_ins_i16_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%hd", (short)A(1)); wostream_put_ascii(c, A(0), b, (size_t)n); RET(A(0)); }
-static void wostream_ins_u16_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%hu", (unsigned short)A(1)); wostream_put_ascii(c, A(0), b, (size_t)n); RET(A(0)); }
-static void wostream_ins_i32_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%d", AI(1)); wostream_put_ascii(c, A(0), b, (size_t)n); RET(A(0)); }
-static void wostream_ins_u32_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%u", AU(1)); wostream_put_ascii(c, A(0), b, (size_t)n); RET(A(0)); }
-static void wostream_ins_i64_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%lld", (long long)A(1)); wostream_put_ascii(c, A(0), b, (size_t)n); RET(A(0)); }
-static void wostream_ins_u64_(CPU *c) { char b[32]; int n = snprintf(b, sizeof b, "%llu", (unsigned long long)A(1)); wostream_put_ascii(c, A(0), b, (size_t)n); RET(A(0)); }
+static void wostream_ins_i16_(CPU *c) { wostream_ins_int(c, 1, (short)A(1), (uint16_t)A(1)); }
+static void wostream_ins_u16_(CPU *c) { wostream_ins_int(c, 0, 0, (uint16_t)A(1)); }
+static void wostream_ins_i32_(CPU *c) { wostream_ins_int(c, 1, AI(1), (uint32_t)AI(1)); }
+static void wostream_ins_u32_(CPU *c) { wostream_ins_int(c, 0, 0, AU(1)); }
+static void wostream_ins_i64_(CPU *c) { wostream_ins_int(c, 1, (int64_t)A(1), A(1)); }
+static void wostream_ins_u64_(CPU *c) { wostream_ins_int(c, 0, 0, A(1)); }
 static void wostream_ins_f32_(CPU *c)
 {
     uint64_t ios = stream_get_ios(A(0));

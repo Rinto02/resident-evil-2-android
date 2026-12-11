@@ -78,13 +78,25 @@ static void GetWindowThreadProcessId_(CPU *c)
     if (A(1)) wr32(A(1), 0x100);
     RET((uint32_t)w64_thread_id());
 }
+/* Affirmative answer for the button set asked for (mirrors user32.c):
+ * IDOK to an MB_YESNO box sends callers down their cancel/error path.
+ * Note type 0x31 is MB_OKCANCEL|MB_ICONWARNING, so IDOK is correct
+ * there; the adapter warning's caller only aborts on IDCANCEL (2). */
 static void MessageBoxW_(CPU *c)
 {
     char *msg = A(1) ? w16_to_utf8(AW(1), -1) : strdup("");
     char *cap = A(2) ? w16_to_utf8(AW(2), -1) : strdup("");
-    w64_log("[user32] MessageBoxW(%s): %s", cap, msg);
+    int ans;
+    switch (AU(3) & 0xF) {
+    case 0x4: case 0x3: ans = 6; break;    /* MB_YESNO / MB_YESNOCANCEL -> IDYES */
+    case 0x5: ans = 4; break;              /* MB_RETRYCANCEL -> IDRETRY */
+    case 0x2: ans = 5; break;              /* MB_ABORTRETRYIGNORE -> IDIGNORE */
+    case 0x6: ans = 11; break;             /* MB_CANCELTRYCONTINUE -> IDCONTINUE */
+    default: ans = 1; break;               /* MB_OK / MB_OKCANCEL -> IDOK */
+    }
+    w64_log("[user32] MessageBoxW(%s): %s [type=0x%x answer=%d from %#llx]", cap, msg, AU(3), ans, (unsigned long long)rd64(c->rsp));
     free(msg); free(cap);
-    RET(1 /* IDOK */);
+    RET(ans);
 }
 static void GetWindowLongW_(CPU *c) { RET(0x10CF0000u); }
 static void SetWindowLongW_(CPU *c) { RET(0); }

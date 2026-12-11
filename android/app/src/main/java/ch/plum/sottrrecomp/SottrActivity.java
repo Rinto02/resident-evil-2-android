@@ -208,7 +208,9 @@ public class SottrActivity extends SDLActivity {
             elp.topMargin = Math.round(38 * getResources().getDisplayMetrics().density);
             mLayout.addView(enterBtn, elp);
 
-            /* Slim GameHub-style HUD pill (default on, launcher toggle; tap = compact, long-press = hide) */
+            /* Small top-right HUD pill: FPS / CPU / GPU / battery temp only
+             * (default on, launcher toggle; tap = FPS-only, long-press = hide).
+             * Right margin clears the PadView "Pad" toggle in the corner. */
             boolean hudOn = (in != null && in.hasExtra("hud_on")) ? in.getBooleanExtra("hud_on", true)
                     : prefs.getBoolean(Launcher.PREF_HUD, true);
             if (hudOn) {
@@ -216,8 +218,9 @@ public class SottrActivity extends SDLActivity {
                 RelativeLayout.LayoutParams hlp = new RelativeLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 hlp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
-                hlp.addRule(RelativeLayout.CENTER_HORIZONTAL);
+                hlp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT);
                 hlp.topMargin = Math.round(4 * getResources().getDisplayMetrics().density);
+                hlp.rightMargin = Math.round(72 * getResources().getDisplayMetrics().density);
                 mLayout.addView(hudView, hlp);
                 hudView.start();
             }

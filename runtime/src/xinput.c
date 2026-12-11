@@ -17,24 +17,34 @@ typedef struct {
     uint8_t lt, rt;
     int16_t lx, ly, rx, ry;
     uint16_t latched, reported;          /* see hold() */
-    unsigned long down_frame[16];
+    uint64_t down_ns[16];                /* monotonic press time per button */
+    uint8_t lt_latched, rt_latched;      /* trigger min-hold, same idea */
+    uint64_t lt_down_ns, rt_down_ns;
 } pad_t;
 static pad_t g_pads[4];
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 
-/* A touch on a pad button can be shorter than a frame at the game's frame rate; Unity polls XInput
- * once per frame and would miss it. A pressed button is reported for at least two presented frames
- * (the D3D side's frame counter; without one, presses are not held). */
-__attribute__((weak)) unsigned long hp_present_count(void) { return 0; }
+/* A touch on a pad button can be shorter than a frame at the game's frame
+ * rate; the game polls XInput/WGI once per frame and would miss it. Like
+ * zwaetschge's far-cry-3/assassins-creed-2 input.c (PAD_MIN_HOLD_NS), a
+ * pressed button/trigger is reported for at least PAD_MIN_HOLD_NS of wall
+ * time. Time-based, not present-count-based: at dialogs/loading the present
+ * counter can stall, which previously dropped the latch entirely. */
+#define PAD_MIN_HOLD_NS 120000000ull
 static uint16_t hold(pad_t *p)
 {
-    unsigned long now = hp_present_count();
+    uint64_t now = w64_now_ns();
     for (int b = 0; b < 16; b++)
-        if ((p->latched >> b & 1) && now >= p->down_frame[b] + 2) p->latched &= (uint16_t)~(1u << b);
+        if ((p->latched >> b & 1) && now - p->down_ns[b] >= PAD_MIN_HOLD_NS)
+            p->latched &= (uint16_t)~(1u << b);
+    if (p->lt_latched && now - p->lt_down_ns >= PAD_MIN_HOLD_NS) p->lt_latched = 0;
+    if (p->rt_latched && now - p->rt_down_ns >= PAD_MIN_HOLD_NS) p->rt_latched = 0;
     uint16_t r = p->buttons | p->latched;
     if (r != p->reported) { p->reported = r; p->packet++; }
     return r;
 }
+static uint8_t hold_lt(pad_t *p) { hold(p); return p->lt > p->lt_latched ? p->lt : p->lt_latched; }
+static uint8_t hold_rt(pad_t *p) { hold(p); return p->rt > p->rt_latched ? p->rt : p->rt_latched; }
 
 /* XINPUT_GAMEPAD_* button bits: DPAD_UP 0x1, DOWN 0x2, LEFT 0x4, RIGHT 0x8, START 0x10, BACK 0x20,
  * LEFT_THUMB 0x40, RIGHT_THUMB 0x80, LEFT_SHOULDER 0x100, RIGHT_SHOULDER 0x200, A 0x1000,
@@ -48,11 +58,13 @@ void w64_xinput_set(int idx, int connected, uint16_t buttons, uint8_t lt, uint8_
     if (p->connected != connected || p->buttons != buttons || p->lt != lt || p->rt != rt ||
         p->lx != lx || p->ly != ly || p->rx != rx || p->ry != ry) p->packet++;
     uint16_t pressed = (uint16_t)(buttons & ~p->buttons);
-    if (pressed && hp_present_count()) {
-        unsigned long now = hp_present_count();
-        for (int b = 0; b < 16; b++) if (pressed >> b & 1) p->down_frame[b] = now;
+    if (pressed) {
+        uint64_t now = w64_now_ns();
+        for (int b = 0; b < 16; b++) if (pressed >> b & 1) p->down_ns[b] = now;
         p->latched |= pressed;
     }
+    if (lt > 30 && p->lt <= 30) { p->lt_latched = lt; p->lt_down_ns = w64_now_ns(); }
+    if (rt > 30 && p->rt <= 30) { p->rt_latched = rt; p->rt_down_ns = w64_now_ns(); }
     int newly_connected = (!p->connected && connected);
     p->connected = connected; p->buttons = buttons; p->lt = lt; p->rt = rt;
     p->lx = lx; p->ly = ly; p->rx = rx; p->ry = ry;
@@ -74,7 +86,7 @@ int w64_xinput_snapshot(int idx, w64_pad_state_t *out)
     out->buttons = hold(&g_pads[idx]);
     out->connected = g_pads[idx].connected;
     out->packet = g_pads[idx].packet;
-    out->lt = g_pads[idx].lt; out->rt = g_pads[idx].rt;
+    out->lt = hold_lt(&g_pads[idx]); out->rt = hold_rt(&g_pads[idx]);
     out->lx = g_pads[idx].lx; out->ly = g_pads[idx].ly;
     out->rx = g_pads[idx].rx; out->ry = g_pads[idx].ry;
     pthread_mutex_unlock(&g_mu);
@@ -92,6 +104,7 @@ static void XInputGetState_(CPU *c)
     pthread_mutex_lock(&g_mu);
     uint16_t buttons = hold(&g_pads[i]);
     pad_t p = g_pads[i];
+    p.lt = hold_lt(&g_pads[i]); p.rt = hold_rt(&g_pads[i]);
     pthread_mutex_unlock(&g_mu);
     if (!p.connected) {
         static int logged_dc;

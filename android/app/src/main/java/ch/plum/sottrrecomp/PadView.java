@@ -219,6 +219,11 @@ public class PadView extends View {
         switch (a) {
         case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {
             int h = hit(e.getX(idx), e.getY(idx));
+            /* BG3 PadView: never swallow touches outside the controls.
+             * Hidden pad (except its toggle) lets the SDL surface/menu
+             * receive the touch as mouse input. */
+            if (!shown && h != -3) return false;
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             android.util.Log.d("SOTTRPad", "[input] touch hit=" + h + (h >= 0 ? " btn=" + btns[h].label : "") + " x=" + (int) e.getX(idx) + " y=" + (int) e.getY(idx));
             if (h == -3) { shown = !shown; release(); invalidate(); return true; }
             owner.put(id, h);
@@ -238,12 +243,19 @@ public class PadView extends View {
                 if (h == -1) { lx = 0; ly = 0; }
                 if (h == -4) { rx = 0; ry = 0; }
                 if (h == -2) {
-                    if (!rsMoved && e.getEventTime() - rsT0 < 300)
+                    if (!rsMoved && e.getEventTime() - rsT0 < 600)
                         SottrActivity.nativeTap(e.getX(idx) / getWidth(), e.getY(idx) / getHeight());
                 }
-                if (h >= 0) held &= ~btns[h].bits;
             }
-            if (owner.size() == 0) { held = 0; lx = ly = rx = ry = 0; }
+            /* Recompute held from remaining pointers (BG3 per-pointer
+             * tracking): two fingers on one button, lifting one must not
+             * release it while the other still holds. */
+            held = 0;
+            for (int i = 0; i < owner.size(); i++) {
+                Integer oh = owner.valueAt(i);
+                if (oh != null && oh >= 0) held |= btns[oh].bits;
+            }
+            if (owner.size() == 0) { lx = ly = rx = ry = 0; }
             send();
             return true;
         }

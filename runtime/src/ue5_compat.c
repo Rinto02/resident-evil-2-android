@@ -239,7 +239,10 @@ static void msvcp_init_locale(void)
     g_msvcp_locimp[2] = (uint64_t)(uintptr_t)g_msvcp_facet_vec;
     g_msvcp_locimp[3] = 32;
     g_msvcp_locimp[4] = 0x3Fu; /* _Catmask = LC_ALL */
-    g_msvcp_locimp[5] = (uint64_t)(uintptr_t)"C";
+    /* +0x28 _Name (_Yarn<char>): guest locale ctor assigns into it via
+     * _Yarn::operator=, which frees the old _Myptr. It must be heap-owned,
+     * never a string literal (free("C") aborts in bionic). */
+    g_msvcp_locimp[5] = (uint64_t)(uintptr_t)strdup("C");
 
     /* 16-byte std::locale wrapper: populate both +0x00 and +0x08 (_Ptr) */
     g_msvcp_locale_obj[0] = (uint64_t)(uintptr_t)g_msvcp_locimp;
@@ -403,13 +406,30 @@ static void msvcp_loc_id_op_(CPU *c) { uint64_t p = A(0); uint64_t v = p ? rd64(
 static void msvcp_getgloballoc_(CPU *c) { msvcp_init_locale(); RET((uint64_t)(uintptr_t)g_msvcp_locimp); }
 static void msvcp_loc_init_(CPU *c) { msvcp_init_locale(); RET((uint64_t)(uintptr_t)g_msvcp_locimp); }
 static void msvcp_getcat_(CPU *c) { msvcp_init_locale(); if (A(0)) wr64(A(0), (uint64_t)(uintptr_t)g_msvcp_facet); RET(1); }
+/* _Yarn<char>::operator=(const char *): _Myptr at +0. Only free pointers
+ * this handler allocated: fabricated _Locimp/_Locinfo objects may carry
+ * pointers we did not allocate (string literals, guest buffers), and
+ * free()ing those aborts in bionic (post-logo locale ctor crash). */
+static uint64_t g_yarn_owned[64];
 static void msvcp_yarn_assign_(CPU *c)
 {
     uint64_t self = A(0), s = A(1);
     if (self) {
         uint64_t old = rd64(self);
-        if (old) free((void *)(uintptr_t)old);
-        wr64(self, s ? (uint64_t)(uintptr_t)strdup((const char *)(uintptr_t)s) : 0);
+        if (old) {
+            for (int i = 0; i < 64; i++)
+                if (g_yarn_owned[i] == old) {
+                    g_yarn_owned[i] = 0;
+                    free((void *)(uintptr_t)old);
+                    break;
+                }
+        }
+        uint64_t dup = s ? (uint64_t)(uintptr_t)strdup((const char *)(uintptr_t)s) : 0;
+        if (dup)
+            for (int i = 0; i < 64; i++)
+                if (!g_yarn_owned[i]) { g_yarn_owned[i] = dup; break; }
+        wr64(self, dup);
+        wr8(self + 8, s ? 0 : 1); /* _Nul */
     }
     RET(self);
 }

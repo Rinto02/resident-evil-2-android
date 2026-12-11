@@ -957,7 +957,8 @@ static void init_locale(void)
     g_locimp[2] = (uint64_t)(uintptr_t)g_facet_vec;
     g_locimp[3] = 32;
     g_locimp[4] = 0x3Fu;    /* _Catmask = LC_ALL */
-    g_locimp[5] = (uint64_t)(uintptr_t)"C";
+    /* +0x28 _Name (_Yarn<char>): heap-owned, _Yarn assign frees old ptr. */
+    g_locimp[5] = (uint64_t)(uintptr_t)strdup("C");
 }
 static void locimp_new_(CPU *c)
 {
@@ -976,11 +977,26 @@ static void locimp_makeloc_(CPU *c)
 }
 /* _Locinfo: only _Getcoll is out-of-line in practice; keep the object
  * zeroed (a zero _Collvec means "C" collation to _Strcoll/_Strxfrm).
- * sizeof(_Locinfo) is not pinned down here, so touch only the first
- * 16 bytes (_Collvec) rather than risk overrunning the allocation. */
-static void locinfo_ctor_(CPU *c)
+ * Guest locale ctor (SOTTR 0x140fb7320) constructs _Locinfo(cat, name)
+ * on its stack (0x68 bytes at rsp+0x30) and inline-reads the name
+ * pointer at +0x58 (fallback buffer +0x60) to reject "*". Zeroing only
+ * the first 16 bytes left that pointer as uninitialized stack garbage.
+ * Zero the whole object and store a heap copy of the name at +0x58. */
+static void locinfo_init_(uint64_t self, uint64_t name)
 {
-    if (A(0)) { wr64(A(0), 0); wr64(A(0) + 8, 0); }
+    if (!self) return;
+    for (int i = 0; i < 0x68; i += 8) wr64(self + i, 0);
+    const char *n = name ? (const char *)(uintptr_t)name : "C";
+    wr64(self + 0x58, (uint64_t)(uintptr_t)strdup(n));
+}
+static void locinfo_ctor_name_(CPU *c) /* _Locinfo(const char *) */
+{
+    locinfo_init_(A(0), A(1));
+    RET(A(0));
+}
+static void locinfo_ctor_cat_(CPU *c) /* _Locinfo(int, const char *) */
+{
+    locinfo_init_(A(0), A(2));
     RET(A(0));
 }
 static void locinfo_dtor_(CPU *c) { RETV(); }
@@ -1255,8 +1271,8 @@ static const w64_export_t sottr_msvcp_exports[] = {
     R("?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", ios_clear_),       /* shadows ue5_compat no-op */
     R("?setw@std@@YA?AU?$_Smanip@_J@1@_J@Z", setw_),
     /* locale internals */
-    R("??0_Locinfo@std@@QEAA@PEBD@Z", locinfo_ctor_),
-    R("??0_Locinfo@std@@QEAA@HPEBD@Z", locinfo_ctor_),
+    R("??0_Locinfo@std@@QEAA@PEBD@Z", locinfo_ctor_name_),
+    R("??0_Locinfo@std@@QEAA@HPEBD@Z", locinfo_ctor_cat_),
     R("??1_Locinfo@std@@QEAA@XZ", locinfo_dtor_),
     R("?_Getcoll@_Locinfo@std@@QEAA?AU_Collvec@2@XZ", locinfo_getcoll_),
     R("?_Getcoll@_Locinfo@std@@QEBA?AU_Collvec@2@XZ", locinfo_getcoll_),

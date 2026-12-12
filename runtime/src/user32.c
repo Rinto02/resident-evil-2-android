@@ -1221,7 +1221,7 @@ static void GetRawInputData_(CPU *c)
         if (vkey == 0x0D || vkey == 0x1B || input_log())
             w64_log("[u32-ri] GetRawInputData kbd make=%#x flags=%#x vkey=%#x msg=%#x -> %u",
                     make, flags, vkey, msg, need);
-    } else if (input_log()) w64_log("[u32-ri] GetRawInputData h=%#llx cmd=%#x type=%u -> %u", (unsigned long long)A(0), cmd, r.type, need);
+    } else if (input_log() && r.type == 1) w64_log("[u32-ri] GetRawInputData h=%#llx cmd=%#x type=%u -> %u", (unsigned long long)A(0), cmd, r.type, need);
     RET(need);
 }
 static void q_drop_wm_input_upto(uint32_t seq_end)

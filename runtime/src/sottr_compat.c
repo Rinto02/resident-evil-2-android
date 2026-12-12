@@ -268,6 +268,7 @@ static void d3dc_sig_blob(CPU *c, int want_in, int want_out, int patch)
         RET(D3DC_E_FAIL);
     }
     uint32_t hr = dxbc_wrap_blob(c, 2, chunks, n);
+    static unsigned nsig; if (nsig++ < 20)
     w64_log("[d3dcompiler] signature blob: %d chunk(s), first %s %u bytes -> hr 0x%x",
             n, chunks[0].fourcc, chunks[0].size, hr);
     RET(hr);

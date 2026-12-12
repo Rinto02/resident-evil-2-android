@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include "w64.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
@@ -1469,11 +1470,59 @@ static void fiopen_log(const char *win, const char *host, const char *m, FILE *f
             w64_log("[fiopen] saveN.dat probes=%u highest=%d (last '%s')", nsave, maxsave, win);
         return;
     }
+    if (!strcmp(b, "profile.dat")) {
+        w64_log("[fiopen] profile.dat '%s' -> '%s' mode=%s %s errno=%d", win, host, m, fp ? "ok" : "FAILED", en);
+        return;
+    }
     if (fp && !write && nok >= 60) return;
     if (!fp && nfail >= 200) return;
     if (fp) nok++; else nfail++;
     if (fp) w64_log("[fiopen] '%s' -> '%s' mode=%s ok", win, host, m);
     else w64_log("[fiopen] '%s' -> '%s' mode=%s FAILED errno=%d (%s)", win, host, m, en, strerror(en));
+}
+/* Save-slot probing (save1..206.dat, repeated every frame at the profile
+ * dialog) now resolves into Android/media (FUSE): each fopen there costs
+ * ~ms, collapsing FPS to single digits. Cache the save directory listing;
+ * a read probe for a name absent from the listing fails ENOENT in-memory.
+ * Listing refreshes every 2 s and after any write-mode open. */
+static int save_probe_absent(const char *host, const char *m)
+{
+    if (m[0] != 'r' || m[1] == '+') return 0;
+    const char *b = strrchr(host, '/'); if (!b) return 0; b++;
+    int is_save = !strncmp(b, "save", 4) && isdigit((unsigned char)b[4]);
+    int is_profile = !strcmp(b, "profile.dat");
+    if (!is_save && !is_profile) return 0;
+    static char dir[1200]; static char names[512][64]; static int nnames = -1;
+    static struct timespec stamp;
+    char d[1200]; size_t dl = (size_t)(b - host - 1);
+    if (dl >= sizeof d) return 0;
+    memcpy(d, host, dl); d[dl] = 0;
+    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    long age_ms = (now.tv_sec - stamp.tv_sec) * 1000 + (now.tv_nsec - stamp.tv_nsec) / 1000000;
+    if (nnames < 0 || strcmp(dir, d) || age_ms > 2000) {
+        snprintf(dir, sizeof dir, "%s", d); nnames = 0; stamp = now;
+        DIR *dp = opendir(d);
+        if (dp) { struct dirent *e;
+            while ((e = readdir(dp)) && nnames < 512)
+                snprintf(names[nnames++], 64, "%s", e->d_name);
+            closedir(dp);
+        }
+        w64_log("[fiopen] save dir listing %s: %d entries", d, nnames);
+        for (int i = 0; i < nnames; i++)
+            if (strstr(names[i], ".dat"))
+                w64_log("[fiopen]   %s", names[i]);
+    }
+    for (int i = 0; i < nnames; i++)
+        if (!strcmp(names[i], b)) return 0;
+    return 1;
+}
+static void save_listing_invalidate(void) { /* next probe re-lists */ }
+static FILE *fiopen_host(const char *host, const char *m)
+{
+    if (save_probe_absent(host, m)) { errno = ENOENT; return NULL; }
+    FILE *fp = fopen(host, m);
+    if (fp && m[0] != 'r') save_listing_invalidate();
+    return fp;
 }
 static void msvcp_fiopen_a_(CPU *c)
 {
@@ -1482,7 +1531,7 @@ static void msvcp_fiopen_a_(CPU *c)
     const char *m = (mode & 2) ? ((mode & 1) ? "r+b" : "wb") : "rb";
     char host[1400];
     w64_host_path(p, host, sizeof host);
-    FILE *fp = fopen(host, m);
+    FILE *fp = fiopen_host(host, m);
     fiopen_log(p ? p : "", host, m, fp, errno);
     RET((uint64_t)(uintptr_t)fp);
 }
@@ -1493,7 +1542,7 @@ static void msvcp_fiopen_w_(CPU *c)
     int mode = AI(1);
     const char *m = (mode & 2) ? ((mode & 1) ? "r+b" : "wb") : "rb";
     w64_host_path(p ? p : "", host, sizeof host);
-    FILE *fp = fopen(host, m);
+    FILE *fp = fiopen_host(host, m);
     fiopen_log(p ? p : "", host, m, fp, errno);
     free(p);
     RET((uint64_t)(uintptr_t)fp);

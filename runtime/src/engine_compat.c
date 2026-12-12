@@ -1095,6 +1095,7 @@ static void setupdi_EnumDeviceInterfaces_(CPU *c)
 {
     /* (hDevInfo, pDevInfoData, pInterfaceClassGuid, memberIndex, pInterfaceData) */
     setupdi_log_guid("EnumDeviceInterfaces", c, AP(2), NULL, AU(3));
+    static unsigned nenum; if (nenum++ < 20)
     w64_log("[setupdi] EnumDeviceInterfaces set=%#llx index=%u", (unsigned long long)A(0), AU(3));
     if (AU(3) != 0) { w64_set_last_error(259); RET(0); }
     uint8_t *out = (uint8_t *)AP(4);
@@ -1125,7 +1126,7 @@ static void setupdi_GetDeviceInterfaceDetailW_(CPU *c)
     uint16_t *out = (uint16_t *)((uint8_t *)AP(2) + 4);
     for (size_t i = 0; path[i]; i++) out[i] = (uint8_t)path[i];
     out[strlen(path)] = 0;
-    w64_log("[setupdi] GetDeviceInterfaceDetailW -> %s", path);
+    static unsigned ndet; if (ndet++ < 20) w64_log("[setupdi] GetDeviceInterfaceDetailW -> %s", path);
     RET(1);
 }
 /* SPDRP_* property table for the fake display adapter. Verified against the

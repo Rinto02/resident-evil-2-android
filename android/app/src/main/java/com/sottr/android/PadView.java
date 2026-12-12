@@ -73,6 +73,12 @@ public class PadView extends View {
     private int selected = -1; // btn index, -1 = stick
     private float stickFx = -1, stickFy = -1, stickSize = 1f, defStickR;
     private float dragOffX, dragOffY, pinchDist;
+    // Editor group drag: D-pad (btns 8..11) is bound as one cross and
+    // linked to the joystick, so the whole left cluster moves together.
+    private float dragStartX, dragStartY, snapStickX, snapStickY;
+    private final float[] snapX = new float[16], snapY = new float[16];
+    private boolean dpadNormalized;
+    private static boolean isDpad(int i) { return i >= 8 && i <= 11; }
     private final String touchMode;
     private float scale = 1f;
     private int lastW, lastH;
@@ -195,12 +201,27 @@ public class PadView extends View {
     private int alpha(int a) { return Math.max(0, Math.min(255, Math.round(a * opacity))); }
     private int argb(int a, int r, int g, int b) { return Color.argb(alpha(a), r, g, b); }
     public void setEditMode(boolean e) { editMode = e; shown = true; invalidate(); }
-    public String selectedName() { return selected < 0 ? "Joystick" : btns[selected].id; }
+    public String selectedName() { return (selected < 0 || isDpad(selected)) ? "Joystick + D-Pad" : btns[selected].id; }
     public float getOpacity() { return opacity; }
     public void setOpacity(float o) { opacity = Math.max(0.2f, Math.min(1f, o)); invalidate(); }
     public void adjustSelectedSize(float f) {
-        if (selected < 0) stickSize = Math.max(0.4f, Math.min(2.2f, stickSize * f));
-        else btns[selected].customSize = Math.max(0.4f, Math.min(2.2f, btns[selected].customSize * f));
+        if (selected < 0 || isDpad(selected)) {
+            // Joystick + D-pad are one linked cluster: resizing either
+            // scales the stick and all four D-pad buttons (and the
+            // cross spacing) together, never one D-pad button alone.
+            stickSize = Math.max(0.4f, Math.min(2.2f, stickSize * f));
+            float cx = 0, cy = 0;
+            for (int i = 8; i <= 11; i++) { cx += btns[i].r.centerX(); cy += btns[i].r.centerY(); }
+            cx /= 4f; cy /= 4f;
+            for (int i = 8; i <= 11; i++) {
+                float nx = cx + (btns[i].r.centerX() - cx) * f;
+                float ny = cy + (btns[i].r.centerY() - cy) * f;
+                if (lastW > 0) { btns[i].customFx = nx / lastW; btns[i].customFy = ny / lastH; }
+                btns[i].customSize = Math.max(0.4f, Math.min(2.2f, btns[i].customSize * f));
+            }
+        } else {
+            btns[selected].customSize = Math.max(0.4f, Math.min(2.2f, btns[selected].customSize * f));
+        }
         if (lastW > 0) layoutPad(lastW, lastH);
         invalidate();
     }
@@ -249,6 +270,26 @@ public class PadView extends View {
     }
 
     private void layoutPad(int w, int h) {
+        if (!dpadNormalized && w > 0) {
+            dpadNormalized = true;
+            boolean any = false; float cx = 0, cy = 0, sz = 0; int n = 0;
+            for (int i = 8; i <= 11; i++) if (btns[i].customFx >= 0) {
+                any = true; cx += btns[i].customFx * w; cy += btns[i].customFy * h; sz += btns[i].customSize; n++;
+            }
+            if (any && n > 0) {
+                // Old saves could have the four D-pad buttons scattered
+                // (dragged one by one). Re-form the bound cross around
+                // their centre so the group starts intact.
+                cx /= n; cy /= n; sz /= n;
+                float dd = Math.min(w, h) / 12f * scale * 1.02f * sz;
+                float[][] off = {{0, -dd}, {0, dd}, {-dd, 0}, {dd, 0}};
+                for (int i = 8; i <= 11; i++) {
+                    btns[i].customFx = (cx + off[i - 8][0]) / w;
+                    btns[i].customFy = (cy + off[i - 8][1]) / h;
+                    btns[i].customSize = sz;
+                }
+            }
+        }
         // Controller scaling (Tweaks): one unit drives every button,
         // stick and anchor, so the whole pad grows/shrinks together.
         float u = Math.min(w, h) / 12f * scale;
@@ -292,10 +333,12 @@ public class PadView extends View {
 
     @Override protected void onDraw(Canvas cv) {
         if (editMode) { cv.drawColor(Color.argb(190, 8, 18, 12)); }
-        fill.setColor(argb(70, 0, 0, 0));
-        cv.drawRoundRect(toggle, toggle.height() / 2, toggle.height() / 2, fill);
-        small.setTextSize(Math.max(22f, toggle.height() * 0.42f));
-        cv.drawText(shown ? "Touch ✕" : "Touch", toggle.centerX(), toggle.centerY() + small.getTextSize() / 3, small);
+        if (!editMode) {
+            fill.setColor(argb(70, 0, 0, 0));
+            cv.drawRoundRect(toggle, toggle.height() / 2, toggle.height() / 2, fill);
+            small.setTextSize(Math.max(22f, toggle.height() * 0.42f));
+            cv.drawText(shown ? "Touch ✕" : "Touch", toggle.centerX(), toggle.centerY() + small.getTextSize() / 3, small);
+        }
         if (!shown) return;
         stroke.setAlpha(alpha(110)); small.setAlpha(alpha(220));
         // left joystick: glass ring, direction ticks, light knob
@@ -341,8 +384,15 @@ public class PadView extends View {
             Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
             ring.setStyle(Paint.Style.STROKE); ring.setStrokeWidth(4f);
             ring.setColor(Color.argb(255, 232, 178, 84));
-            if (selected < 0) cv.drawCircle(stickCx, stickCy, stickR + 6, ring);
-            else cv.drawOval(btns[selected].r, ring);
+            if (selected < 0 || isDpad(selected)) {
+                // Linked cluster: ring the joystick and the whole
+                // D-pad cross so it reads as one bound group.
+                cv.drawCircle(stickCx, stickCy, stickR + 6, ring);
+                RectF g = new RectF(btns[8].r);
+                for (int i = 9; i <= 11; i++) g.union(btns[i].r);
+                g.inset(-6, -6);
+                cv.drawRoundRect(g, g.height() * 0.25f, g.height() * 0.25f, ring);
+            } else cv.drawOval(btns[selected].r, ring);
         }
     }
 
@@ -400,6 +450,8 @@ public class PadView extends View {
         return true;
     }
 
+    private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
+
     private boolean editTouch(MotionEvent e, int a, int idx) {
         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
         if (e.getPointerCount() == 2) {
@@ -414,14 +466,28 @@ public class PadView extends View {
         if (a == MotionEvent.ACTION_DOWN) {
             int h = hit(x, y);
             if (h == -3) return true;
-            if (h >= 0) { selected = h; dragOffX = x - btns[h].r.centerX(); dragOffY = y - btns[h].r.centerY(); }
-            else if (h == -1) { selected = -1; dragOffX = x - stickCx; dragOffY = y - stickCy; }
+            if (h >= 0) selected = h;
+            else if (h == -1) selected = -1;
+            // Snapshot every centre; the drag applies one shared delta.
+            dragStartX = x; dragStartY = y;
+            snapStickX = stickCx; snapStickY = stickCy;
+            for (int i = 0; i < btns.length; i++) { snapX[i] = btns[i].r.centerX(); snapY[i] = btns[i].r.centerY(); }
             invalidate();
         } else if (a == MotionEvent.ACTION_MOVE) {
-            float nx = Math.max(0, Math.min(lastW, x - dragOffX));
-            float ny = Math.max(0, Math.min(lastH, y - dragOffY));
-            if (selected < 0) { stickFx = nx / lastW; stickFy = ny / lastH; }
-            else { btns[selected].customFx = nx / lastW; btns[selected].customFy = ny / lastH; }
+            float dx = x - dragStartX, dy = y - dragStartY;
+            if (selected < 0 || isDpad(selected)) {
+                // Bound group: joystick + all four D-pad buttons move
+                // together, cross shape and stick offset preserved.
+                stickFx = clamp01((snapStickX + dx) / lastW);
+                stickFy = clamp01((snapStickY + dy) / lastH);
+                for (int i = 8; i <= 11; i++) {
+                    btns[i].customFx = clamp01((snapX[i] + dx) / lastW);
+                    btns[i].customFy = clamp01((snapY[i] + dy) / lastH);
+                }
+            } else {
+                btns[selected].customFx = clamp01((snapX[selected] + dx) / lastW);
+                btns[selected].customFy = clamp01((snapY[selected] + dy) / lastH);
+            }
             layoutPad(lastW, lastH); invalidate();
         }
         return true;

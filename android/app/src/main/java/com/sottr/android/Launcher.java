@@ -1082,12 +1082,12 @@ public class Launcher extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        bar.setPadding(dp(8), dp(2), dp(8), dp(2));
         bar.setBackgroundColor(Color.argb(220, 10, 24, 16));
         TextView title = new TextView(this);
         title.setText(R.string.pad_editor_title);
         title.setTextColor(CREAM);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         bar.addView(title);
         android.widget.SeekBar opacity = new android.widget.SeekBar(this);
@@ -1100,22 +1100,31 @@ public class Launcher extends Activity {
             @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
             @Override public void onStopTrackingTouch(android.widget.SeekBar sb) { }
         });
-        bar.addView(opacity, new LinearLayout.LayoutParams(dp(150), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.addView(opacity, new LinearLayout.LayoutParams(dp(90), ViewGroup.LayoutParams.WRAP_CONTENT));
         Button smaller = new Button(this); smaller.setText("−");
+        smaller.setMinWidth(0); smaller.setMinimumWidth(0); smaller.setPadding(dp(10), 0, dp(10), 0);
         smaller.setOnClickListener(v -> editor.adjustSelectedSize(0.9f));
         bar.addView(smaller);
         Button bigger = new Button(this); bigger.setText("+");
+        bigger.setMinWidth(0); bigger.setMinimumWidth(0); bigger.setPadding(dp(10), 0, dp(10), 0);
         bigger.setOnClickListener(v -> editor.adjustSelectedSize(1.1f));
         bar.addView(bigger);
         Button reset = new Button(this); reset.setText(R.string.btn_pad_editor_reset);
+        reset.setMinWidth(0); reset.setMinimumWidth(0); reset.setPadding(dp(8), 0, dp(8), 0); reset.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         reset.setOnClickListener(v -> { editor.resetCustom(); opacity.setProgress(80); });
         bar.addView(reset);
         Button cancel = new Button(this); cancel.setText(R.string.btn_pad_editor_cancel);
+        cancel.setMinWidth(0); cancel.setMinimumWidth(0); cancel.setPadding(dp(8), 0, dp(8), 0); cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         bar.addView(cancel);
         Button done = new Button(this); done.setText(R.string.btn_pad_editor_done);
+        done.setMinWidth(0); done.setMinimumWidth(0); done.setPadding(dp(8), 0, dp(8), 0); done.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         bar.addView(done);
+        // Compact bar centred at the top, clear of the LB/LT and
+        // RB/RT shoulders in the corners (full-width bar covered them).
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        barLp.topMargin = dp(4);
         root.addView(bar, barLp);
         ViewGroup content = findViewById(android.R.id.content);
         content.addView(root, new FrameLayout.LayoutParams(

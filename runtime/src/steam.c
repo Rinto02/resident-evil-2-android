@@ -21,14 +21,17 @@ static void steam_save_dir(char *dir, size_t cap)
     mkdir(dir, 0777);
 }
 
-/* ---- User-supplied profile.dat import ----
- * First boot stops at "Failed to load profile. Create new? [Enter] YES"
- * and input there is unreliable. The profile itself is a game-generated
- * file, so it is NOT bundled (clean-room: zero game files in git/APK).
- * Instead, if the user drops their own profile.dat (e.g. copied from a PC
- * install) into any accessible spot, copy it into every location the game
- * may read it from, only where missing/empty - never overwrite an
- * existing profile. Sources checked, in order:
+/* ---- profile.dat seeding ----
+ * First boot stops at "Failed to load profile. Create new? [Enter] YES".
+ * A fresh profile.dat supplied by the user from their own PC install is
+ * bundled in the APK (assets/profile.dat) at the user's explicit
+ * direction and seeded by SottrActivity.seedBundledProfile() before the
+ * native thread starts. This native pass is the fallback for host builds
+ * and for a user-dropped profile.dat in any accessible spot (note:
+ * Download/profile.dat is unreadable under scoped storage - device log
+ * 2026-12-12 "Permission denied" - which is why bundling was needed).
+ * Copy into every location the game may read it from, only where
+ * missing/empty - never overwrite an existing profile. Sources:
  *   <save dir>/profile.dat            (already in place)
  *   <user dir>/profile.dat, <game dir>/profile.dat
  *   /storage/emulated/0/Download/profile.dat, /storage/emulated/0/profile.dat
@@ -114,7 +117,10 @@ void w64_seed_profile(void)
     for (int i = 0; i < 5; i++)
         if (copy_file(src, targets[i]))
             w64_log("[profile] seeded profile.dat from %s -> %s", src, targets[i]);
-    w64_log("[profile] profile.dat ready (%s), profile-create dialog should be skipped", src);
+    if (file_nonempty(targets[2]))
+        w64_log("[profile] profile.dat ready at Documents SteamID path, dialog should be skipped");
+    else
+        w64_log("[profile] WARNING profile.dat NOT at Documents SteamID path (%s); dialog will show", targets[2]);
 }
 
 static void steam_save_path(const char *rel, char *out, size_t cap)

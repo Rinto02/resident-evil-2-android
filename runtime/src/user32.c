@@ -1569,21 +1569,25 @@ void w64_user32_key(int vk, int down)
  * with an existing profile get no injection at all. */
 static int profile_exists(void)
 {
-    const char *dir = getenv("W64_SAVEDIR");
+    /* Only the actual read path counts (device log 2026-12-12):
+     * Documents\Shadow of the Tomb Raider\<SteamID64>\profile.dat under
+     * the user dir, nonempty. A profile.dat sitting in the save dir made
+     * this return 1 while the dialog was still on screen, which skipped
+     * auto-Enter AND cleared the overlay's dialog context (A sent Space
+     * instead of Enter at the YES/NO prompt). */
     char path[1024]; struct stat st;
-    if (dir && *dir) {
-        snprintf(path, sizeof path, "%s/profile.dat", dir);
-        if (!stat(path, &st)) return 1;
-        snprintf(path, sizeof path, "%s/steam_saves/profile.dat", dir);
-        if (!stat(path, &st)) return 1;
-    }
-    /* Actual read path (device log): Documents\Shadow of the Tomb
-     * Raider\<SteamID64>\profile.dat under the user dir. */
     if (w64_userdir[0]) {
         snprintf(path, sizeof path,
                  "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960265729/profile.dat",
                  w64_userdir);
-        if (!stat(path, &st)) return 1;
+        return stat(path, &st) == 0 && st.st_size > 0;
+    }
+    const char *dir = getenv("W64_SAVEDIR");
+    if (dir && *dir) {
+        snprintf(path, sizeof path, "%s/76561197960265729/profile.dat", dir);
+        if (stat(path, &st) == 0 && st.st_size > 0) return 1;
+        snprintf(path, sizeof path, "%s/profile.dat", dir);
+        if (stat(path, &st) == 0 && st.st_size > 0) return 1;
     }
     return 0;
 }

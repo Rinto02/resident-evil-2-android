@@ -147,11 +147,16 @@ public class PadView extends View {
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         float u = Math.min(w, h) / 12f;
         stickR = u * 1.55f; stickCx = u * 2.3f; stickCy = h - u * 2.6f;
-        // Xbox shoulders top corners (angled pairs like GameHub)
-        place(0, u * 1.6f, u * 1.15f, u * 0.78f);          // LT
-        place(1, u * 3.6f, u * 1.35f, u * 0.70f);          // LB
-        place(2, w - u * 1.6f, u * 1.15f, u * 0.78f);      // RT
-        place(3, w - u * 3.6f, u * 1.35f, u * 0.70f);      // RB
+        // Xbox shoulders top corners, mirror-symmetric: LT/RT same size,
+        // same height, same distance from their edge; LB/RB likewise.
+        // Lower than before so RT clears the top-right HUD pill (LT had
+        // no HUD above it, which made the pair look unequal).
+        float trigX = u * 1.7f, trigY = u * 1.55f, trigR = u * 0.78f;
+        float bumpX = u * 3.8f, bumpY = u * 1.80f, bumpR = u * 0.70f;
+        place(0, trigX, trigY, trigR);                      // LT
+        place(1, bumpX, bumpY, bumpR);                      // LB
+        place(2, w - trigX, trigY, trigR);                  // RT
+        place(3, w - bumpX, bumpY, bumpR);                  // RB
         // ABXY diamond right side
         float fx = w - u * 3.1f, fy = h - u * 4.1f, fr = u * 0.82f, fd = u * 1.55f;
         place(4, fx, fy - fd, fr);                          // Y
@@ -333,6 +338,11 @@ public class PadView extends View {
             if (btns[oh].vk != 0) want[btns[oh].vk] = true;
         }
         for (int[] m : (contextMode ? KEY_MAP_DIALOG : KEY_MAP_GAME)) if ((held & m[0]) != 0) want[m[1]] = true;
+        // A is confirm everywhere: also send Enter outside dialog context
+        // (privacy/menu prompts show no cursor, so contextMode was false
+        // and A sent only Space, which the prompt ignored - device log
+        // 2026-12-12). Enter is harmless in gameplay; Space stays jump.
+        if ((held & A) != 0) want[0x0D] = true;
         // HEAL (dpad-up in gameplay) also presses H.
         if (!contextMode && (held & DPAD_UP) != 0) want[0x48] = true;
         for (int vk = 0; vk < 256; vk++) {

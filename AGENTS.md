@@ -20,7 +20,7 @@ Native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam
 
 ## Legal & clean-room boundary
 
-- **Zero copyrighted game files** in git or in the APK. Users supply their own legally owned PC copy (`SOTTR.exe` + `.tiger` bigfiles, ~37.8 GB import).
+- **Zero copyrighted game files** in git or in the APK. Users supply their own legally owned PC copy (`SOTTR.exe` + `.tiger` bigfiles, ~37.8 GB import). Sole exception, at the user's explicit direction (2026-12-12): a fresh `profile.dat` (362 B, no progress/personal data) supplied by the user from their own PC install, bundled as `android/app/src/main/assets/profile.dat` and seeded only where missing, because scoped storage made the Download-folder import unreadable and first boot stuck at the profile-create dialog.
 - Never commit `build/`, `work/`, `out/`, `third_party/`, `ref/`, `gen/`, `jit/target/`, `.exe`, `.dll`, `.pak`, `.so`, `.apk`, `.keystore`, or private LAN IPs/hostnames.
 - Always run `python3 tools/audit_clean_tree.py` before committing.
 - APK signing must stay stable (keystore in CI secrets) so updates install in place without re-copying game data. Do not rotate/delete those secrets.

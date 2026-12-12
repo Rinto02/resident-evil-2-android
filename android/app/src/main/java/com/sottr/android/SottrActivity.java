@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.hardware.input.InputManager;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
@@ -35,6 +36,42 @@ public class SottrActivity extends SDLActivity {
     private PadView padView;
     private HudView hudView;
     private String touchMode = "auto";
+    private boolean padPopup = true;
+    private TextView padPopupView;
+    private InputManager inputManager;
+    private final java.util.Map<Integer, String> knownPads = new java.util.HashMap<>();
+    private final Handler padHandler = new Handler(Looper.getMainLooper());
+    private final Runnable hidePadPopup = () -> {
+        if (padPopupView != null) padPopupView.setVisibility(View.GONE);
+    };
+    private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int deviceId) {
+            InputDevice d = InputDevice.getDevice(deviceId);
+            if (!PadView.isRealGamepad(d)) return;
+            String name = PadView.gamepadName(d);
+            if (name == null) name = getString(R.string.gamepad_generic);
+            knownPads.put(deviceId, name);
+            if ("auto".equals(touchMode) && padView != null) padView.hideForGamepad();
+            showPadPopup(getString(R.string.gamepad_connected, name));
+        }
+        @Override public void onInputDeviceRemoved(int deviceId) {
+            String name = knownPads.remove(deviceId);
+            if (name == null) return;
+            if (PadView.realGamepads().isEmpty() && padView != null) padView.showForNoGamepad();
+            showPadPopup(getString(R.string.gamepad_disconnected, name));
+        }
+        @Override public void onInputDeviceChanged(int deviceId) { }
+    };
+
+    /** Gamepad connected/disconnected name popup, top-right under the HUD pill. */
+    private void showPadPopup(String text) {
+        if (!padPopup || padPopupView == null) return;
+        padPopupView.setText(text);
+        padPopupView.setVisibility(View.VISIBLE);
+        padPopupView.bringToFront();
+        padHandler.removeCallbacks(hidePadPopup);
+        padHandler.postDelayed(hidePadPopup, 4000);
+    }
     private LinearLayout bootOverlay;
     private TextView bootTitleView, bootSubView;
     private final Handler bootHandler = new Handler(Looper.getMainLooper());
@@ -133,8 +170,12 @@ public class SottrActivity extends SDLActivity {
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
         touchMode = (in != null && in.hasExtra("touch_mode")) ? in.getStringExtra("touch_mode") : prefs.getString(Launcher.PREF_TOUCH, "auto");
+        int padScale = (in != null && in.hasExtra("pad_scale")) ? in.getIntExtra("pad_scale", 100)
+                : prefs.getInt(Launcher.PREF_PAD_SCALE, 100);
+        padPopup = (in != null && in.hasExtra("pad_popup")) ? in.getBooleanExtra("pad_popup", true)
+                : prefs.getBoolean(Launcher.PREF_PAD_POPUP, true);
         if (mLayout != null) {
-            padView = new PadView(this, touchMode);
+            padView = new PadView(this, touchMode, padScale / 100f);
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -194,6 +235,43 @@ public class SottrActivity extends SDLActivity {
                 hlp.rightMargin = Math.round(72 * getResources().getDisplayMetrics().density);
                 mLayout.addView(hudView, hlp);
                 hudView.start();
+            }
+
+            /* Gamepad name popup: top-right, under the HUD pill, auto-hides. */
+            float dens = getResources().getDisplayMetrics().density;
+            padPopupView = new TextView(this);
+            padPopupView.setTextColor(Color.rgb(243, 236, 222));
+            padPopupView.setTextSize(13f);
+            padPopupView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            padPopupView.setPadding(Math.round(14 * dens), Math.round(7 * dens),
+                    Math.round(14 * dens), Math.round(7 * dens));
+            GradientDrawable popBg = new GradientDrawable();
+            popBg.setColor(Color.argb(205, 14, 16, 12));
+            popBg.setCornerRadius(20 * dens);
+            popBg.setStroke(Math.max(1, Math.round(dens)), Color.argb(180, 232, 178, 84));
+            padPopupView.setBackground(popBg);
+            padPopupView.setVisibility(View.GONE);
+            padPopupView.setClickable(false);
+            padPopupView.setFocusable(false);
+            RelativeLayout.LayoutParams plp = new RelativeLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+            plp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT);
+            plp.topMargin = Math.round(40 * dens);
+            plp.rightMargin = Math.round(12 * dens);
+            mLayout.addView(padPopupView, plp);
+
+            /* Live gamepad connect/disconnect + initial connected name. */
+            inputManager = (InputManager) getSystemService(INPUT_SERVICE);
+            if (inputManager != null) inputManager.registerInputDeviceListener(gamepadListener, padHandler);
+            for (InputDevice d : PadView.realGamepads()) {
+                String name = PadView.gamepadName(d);
+                if (name == null) name = getString(R.string.gamepad_generic);
+                knownPads.put(d.getId(), name);
+            }
+            if (!knownPads.isEmpty()) {
+                String first = knownPads.values().iterator().next();
+                padHandler.postDelayed(() -> showPadPopup(getString(R.string.gamepad_connected, first)), 900);
             }
         }
 
@@ -282,6 +360,8 @@ public class SottrActivity extends SDLActivity {
 
     @Override protected void onDestroy() {
         bootHandler.removeCallbacks(bootPoll);
+        padHandler.removeCallbacks(hidePadPopup);
+        if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);
         if (hudView != null) hudView.stop();
         super.onDestroy();
         /* Clean native process teardown so relaunch never hits SDL single-window state */

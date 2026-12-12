@@ -8,7 +8,9 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.input.InputManager;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.net.Uri;
@@ -51,6 +53,8 @@ public class Launcher extends Activity {
     static final String PREF_FPS = "fps_cap";      // 30 | 60
     static final String PREF_TOUCH = "touch_mode"; // auto | on | off
     static final String PREF_HUD = "hud_on";       // boolean, default on
+    static final String PREF_PAD_SCALE = "pad_scale"; // on-screen controller size %, 70..120
+    static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
 
     private TextView status, helpView, readyPill, locationView;
     private LinearLayout progressPanel;
@@ -60,6 +64,13 @@ public class Launcher extends Activity {
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
     private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private Button gamepadBtn, padScaleBtn, padPopupBtn, resetPadBtn;
+    private InputManager inputManager;
+    private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int deviceId) { updateGamepadButton(); }
+        @Override public void onInputDeviceRemoved(int deviceId) { updateGamepadButton(); }
+        @Override public void onInputDeviceChanged(int deviceId) { updateGamepadButton(); }
+    };
     private android.os.ParcelFileDescriptor packFd;
     private GameImporter importer;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -227,9 +238,29 @@ public class Launcher extends Activity {
         else if ("off".equals(touch)) tStr = R.string.touch_off;
         touchBtn.setText(getString(R.string.setting_touch, getString(tStr)));
 
+        if (padScaleBtn != null) padScaleBtn.setText(getString(R.string.setting_pad_scale,
+                p.getInt(PREF_PAD_SCALE, 100)));
+        if (padPopupBtn != null) padPopupBtn.setText(getString(R.string.setting_pad_popup,
+                getString(p.getBoolean(PREF_PAD_POPUP, true) ? R.string.hud_on : R.string.hud_off)));
+        updateGamepadButton();
+
         drvBtn.setText(getString(R.string.setting_driver, driverLabel(p)));
         VulkanDriverManager.CustomDriver selCustom = VulkanDriverManager.findSelected(this, p);
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
+    }
+
+    /** Gamepad management status: connected hardware pad name(s), live-updated. */
+    private void updateGamepadButton() {
+        if (gamepadBtn == null) return;
+        List<InputDevice> pads = PadView.realGamepads();
+        if (pads.isEmpty()) {
+            gamepadBtn.setText(getString(R.string.setting_gamepad, getString(R.string.gamepad_none)));
+        } else {
+            String name = PadView.gamepadName(pads.get(0));
+            if (name == null) name = getString(R.string.gamepad_generic);
+            if (pads.size() > 1) name = getString(R.string.gamepad_plus_more, name, pads.size() - 1);
+            gamepadBtn.setText(getString(R.string.setting_gamepad, name));
+        }
     }
 
     private void cycleDriver() {
@@ -292,7 +323,9 @@ public class Launcher extends Activity {
           .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
-          .append(" touch=").append(p.getString(PREF_TOUCH, "auto")).append('\n');
+          .append(" touch=").append(p.getString(PREF_TOUCH, "auto"))
+          .append(" pad_scale=").append(p.getInt(PREF_PAD_SCALE, 100))
+          .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true)).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
@@ -527,6 +560,8 @@ public class Launcher extends Activity {
             return;
         }
         applyImmersive();
+        inputManager = (InputManager) getSystemService(INPUT_SERVICE);
+        if (inputManager != null) inputManager.registerInputDeviceListener(gamepadListener, ui);
         for (File d : allImportDirs(this)) d.mkdirs();
         userDir(this).mkdirs();
 
@@ -717,6 +752,44 @@ public class Launcher extends Activity {
             p.edit().putString(PREF_TOUCH, next).apply();
             updateSettingButtons();
         });
+        // Gamepad management: tap refreshes and reports the connected pad(s).
+        gamepadBtn = featureButton(0, v -> {
+            updateGamepadButton();
+            List<InputDevice> pads = PadView.realGamepads();
+            if (pads.isEmpty()) {
+                showStatus(R.string.gamepad_none_hint);
+            } else {
+                StringBuilder sb = new StringBuilder();
+                for (InputDevice d : pads) {
+                    if (sb.length() > 0) sb.append(", ");
+                    String n = PadView.gamepadName(d);
+                    sb.append(n != null ? n : getString(R.string.gamepad_generic));
+                }
+                showStatus(getString(R.string.gamepad_connected, sb.toString()));
+            }
+        });
+        // Resizable on-screen controller: 70%..120% in 10% steps.
+        padScaleBtn = featureButton(0, v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            int next = p.getInt(PREF_PAD_SCALE, 100) + 10;
+            if (next > 120) next = 70;
+            p.edit().putInt(PREF_PAD_SCALE, next).apply();
+            updateSettingButtons();
+        });
+        padPopupBtn = featureButton(0, v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(PREF_PAD_POPUP, !p.getBoolean(PREF_PAD_POPUP, true)).apply();
+            updateSettingButtons();
+        });
+        resetPadBtn = featureButton(R.string.btn_reset_pad, v -> {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(PREF_TOUCH, "auto")
+                    .putInt(PREF_PAD_SCALE, 100)
+                    .putBoolean(PREF_PAD_POPUP, true)
+                    .apply();
+            updateSettingButtons();
+            showStatus(R.string.pad_reset_done);
+        });
         if (BuildConfig.LAZY_JIT) {
             clearJitBtn = featureButton(0, v -> {
                 File u = userDir(this);
@@ -763,7 +836,12 @@ public class Launcher extends Activity {
         addFeature(pageTweaks, drvBtn);
         addFeature(pageTweaks, importDrvBtn);
         addFeature(pageTweaks, removeDrvBtn);
+        pageTweaks.addView(sectionLabel(R.string.sec_gamepad));
+        addFeature(pageTweaks, gamepadBtn);
         addFeature(pageTweaks, touchBtn);
+        addFeature(pageTweaks, padScaleBtn);
+        addFeature(pageTweaks, padPopupBtn);
+        addFeature(pageTweaks, resetPadBtn);
         if (clearJitBtn != null) addFeature(pageTweaks, clearJitBtn);
 
         LinearLayout pageLogs = categoryPage();
@@ -861,6 +939,11 @@ public class Launcher extends Activity {
         updateJitCacheButton();
         updateSettingButtons();
         if (play != null && importer == null) refresh();
+    }
+
+    @Override protected void onDestroy() {
+        if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);
+        super.onDestroy();
     }
 
     /** Transient message in the panel under the title (import progress,
@@ -967,6 +1050,8 @@ public class Launcher extends Activity {
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
         i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
+        i.putExtra("pad_scale", p.getInt(PREF_PAD_SCALE, 100));
+        i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {

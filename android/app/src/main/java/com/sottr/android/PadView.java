@@ -66,6 +66,9 @@ public class PadView extends View {
     };
     private final RectF toggle = new RectF();
     private boolean shown, contextMode;
+    private final String touchMode;
+    private float scale = 1f;
+    private int lastW, lastH;
     private float lookX, lookY;
     static final float LOOK_GAIN = 1.0f;
     private final SparseArray<Integer> owner = new SparseArray<>();
@@ -108,11 +111,24 @@ public class PadView extends View {
         return true;
     }
 
-    private static boolean hasHardwareGamepad() {
+    /** All connected real hardware gamepads (touchscreen/sensor fakes filtered out). */
+    static java.util.List<InputDevice> realGamepads() {
+        java.util.List<InputDevice> out = new java.util.ArrayList<>();
         for (int id : InputDevice.getDeviceIds()) {
-            if (isRealGamepad(InputDevice.getDevice(id))) return true;
+            InputDevice d = InputDevice.getDevice(id);
+            if (isRealGamepad(d)) out.add(d);
         }
-        return false;
+        return out;
+    }
+
+    static String gamepadName(InputDevice d) {
+        if (d == null) return null;
+        String n = d.getName();
+        return (n != null && !n.trim().isEmpty()) ? n.trim() : null;
+    }
+
+    private static boolean hasHardwareGamepad() {
+        return !realGamepads().isEmpty();
     }
 
     public void hideForGamepad() {
@@ -123,8 +139,29 @@ public class PadView extends View {
         }
     }
 
+    /** Hardware pad unplugged: in Auto mode the touch controller comes back. */
+    public void showForNoGamepad() {
+        if ("auto".equals(touchMode) && !shown) {
+            shown = true;
+            invalidate();
+        }
+    }
+
+    /** Resizable on-screen controller: 0.70 (small) .. 1.20 (large), 1.0 default. */
+    public void setScale(float s) {
+        scale = Math.max(0.70f, Math.min(1.20f, s));
+        if (lastW > 0 && lastH > 0) layoutPad(lastW, lastH);
+        invalidate();
+    }
+
     public PadView(Context c, String touchMode) {
+        this(c, touchMode, 1f);
+    }
+
+    public PadView(Context c, String touchMode, float scale) {
         super(c);
+        this.touchMode = touchMode;
+        this.scale = Math.max(0.70f, Math.min(1.20f, scale));
         if ("on".equals(touchMode)) shown = true;
         else if ("off".equals(touchMode)) shown = false;
         else shown = !hasHardwareGamepad();
@@ -145,7 +182,14 @@ public class PadView extends View {
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-        float u = Math.min(w, h) / 12f;
+        lastW = w; lastH = h;
+        layoutPad(w, h);
+    }
+
+    private void layoutPad(int w, int h) {
+        // Controller scaling (Tweaks): one unit drives every button,
+        // stick and anchor, so the whole pad grows/shrinks together.
+        float u = Math.min(w, h) / 12f * scale;
         stickR = u * 1.75f; stickCx = u * 2.45f; stickCy = h - u * 2.65f;
         // All four shoulders EXACTLY the same size (RT looked smaller)
         // and on the same top level: LB first then LT on its side at

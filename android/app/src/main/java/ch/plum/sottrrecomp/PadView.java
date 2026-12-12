@@ -151,8 +151,8 @@ public class PadView extends View {
         // same height, same distance from their edge; LB/RB likewise.
         // Lower than before so RT clears the top-right HUD pill (LT had
         // no HUD above it, which made the pair look unequal).
-        float trigX = u * 1.7f, trigY = u * 1.55f, trigR = u * 0.78f;
-        float bumpX = u * 3.8f, bumpY = u * 1.80f, bumpR = u * 0.70f;
+        float trigX = u * 1.7f, trigY = u * 2.35f, trigR = u * 0.78f;
+        float bumpX = u * 3.8f, bumpY = u * 2.35f, bumpR = u * 0.70f;
         place(0, trigX, trigY, trigR);                      // LT
         place(1, bumpX, bumpY, bumpR);                      // LB
         place(2, w - trigX, trigY, trigR);                  // RT
@@ -323,7 +323,7 @@ public class PadView extends View {
         {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
     };
     private static final int[][] KEY_MAP_GAME = {
-        {A, 0x20}, {B, 0x43}, {START, 0x1B}, {BACK, 0x4D},
+        {A, 0x0D}, {B, 0x43}, {START, 0x1B}, {BACK, 0x4D},
         {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
         {X, 0x45}, {Y, 0x09}, {LB, 0x10}, {RB, 0x46}, {LS, 0x10}, {RS, 0x51},
         {LT, 0x02}, {RT, 0x01},
@@ -342,7 +342,6 @@ public class PadView extends View {
         // (privacy/menu prompts show no cursor, so contextMode was false
         // and A sent only Space, which the prompt ignored - device log
         // 2026-12-12). Enter is harmless in gameplay; Space stays jump.
-        if ((held & A) != 0) want[0x0D] = true;
         // HEAL (dpad-up in gameplay) also presses H.
         if (!contextMode && (held & DPAD_UP) != 0) want[0x48] = true;
         for (int vk = 0; vk < 256; vk++) {

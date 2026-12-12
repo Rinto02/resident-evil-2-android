@@ -1595,11 +1595,10 @@ static void *auto_enter_thread(void *arg)
 {
     (void)arg;
     extern void w64_xinput_set(int, int, uint16_t, uint8_t, uint8_t, int16_t, int16_t, int16_t, int16_t);
-    if (profile_exists()) { w64_log("[input] auto-Enter: profile exists, skipped"); return NULL; }
+    /* pulse even if bundled profile exists: failed-load dialog still needs YES */
     /* wait for first presents (logos) then pulse */
     for (int i = 0; i < 120 && hp_present_count() < 30; i++) usleep(500000);
-    for (int pulse = 0; pulse < 40; pulse++) {
-        if (profile_exists()) { w64_log("[input] auto-Enter: profile created, stopping"); return NULL; }
+    for (int pulse = 0; pulse < 12; pulse++) {
         w64_log("[input] auto-Enter pulse %d (profile dialog YES) qn=%d enter_dispatched=%u", pulse, g_qn, g_enter_dispatched);
         w64_user32_key(0x0D, 1);
         w64_xinput_set(0, 1, 0x1000 /* XINPUT_GAMEPAD_A */, 0, 0, 0, 0, 0, 0);
@@ -1621,7 +1620,12 @@ static int g_auto_enter_armed;
 int w64_user32_input_context(void)
 {
     int ctx = w64_user32_cursor_shown() ? 1 : 4;
-    if (g_auto_enter_armed && !profile_exists()) ctx |= 2;
+    /* Dialog context for first 180 s regardless of bundled profile:
+     * profile.dat may exist yet dialog still shows (failed load), and
+     * context off made A send Space and Menu send Esc=NO quit. */
+    static uint64_t armed_ns;
+    if (g_auto_enter_armed && !armed_ns) armed_ns = w64_now_ns();
+    if (g_auto_enter_armed && (w64_now_ns() - armed_ns) < 180ull*1000000000ull) ctx |= 2;
     return ctx;
 }
 void w64_user32_auto_enter_start(void)

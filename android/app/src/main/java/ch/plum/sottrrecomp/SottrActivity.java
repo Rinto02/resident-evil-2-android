@@ -129,7 +129,7 @@ public class SottrActivity extends SDLActivity {
         };
         byte[] data = null;
         for (File out : targets) {
-            if (out == null || (out.exists() && out.length() > 0)) continue;
+            if (out == null || (out.exists() && out.length() == 362)) continue; // replace stale/corrupt profile from failed creation
             try {
                 if (data == null) {
                     try (InputStream is = ctx.getAssets().open("profile.dat");

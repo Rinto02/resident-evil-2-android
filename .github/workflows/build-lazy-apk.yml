@@ -212,6 +212,14 @@ jobs:
       # ---- Save caches even if the build failed (if: always()) ----
       # Per-run unique keys: a cache entry is immutable, so reusing the
       # restored key could never record new partial progress.
+      # Build runs as root inside Docker; some cache files (cargo/gradle
+      # locks) are root-only 0600 and tar on the runner cannot read them,
+      # which failed the Cargo/Gradle cache saves. Hand ownership back.
+      - name: Fix cache ownership for save
+        if: always()
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" .ci-cache build work jit/target third_party android/.gradle 2>/dev/null || true
+
       - name: Validate third-party deps before caching
         id: deps-ok
         if: always()

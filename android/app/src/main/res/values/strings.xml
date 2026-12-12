@@ -49,10 +49,15 @@
     <string name="gamepad_none_hint">No gamepad connected. Pair/connect a Bluetooth or USB gamepad, then tap Gamepad again.</string>
     <string name="gamepad_connected">🎮 %1$s connected</string>
     <string name="gamepad_disconnected">🎮 %1$s disconnected</string>
-    <string name="setting_pad_scale">Controller Size: %1$d%%</string>
+    <string name="btn_customize_pad">✎ Customize Controller Layout (drag · resize · opacity)</string>
+    <string name="pad_editor_title">Drag buttons anywhere · pinch or +/− resize · slider = opacity</string>
+    <string name="btn_pad_editor_reset">Reset</string>
+    <string name="btn_pad_editor_cancel">Cancel</string>
+    <string name="btn_pad_editor_done">✓ Save</string>
+    <string name="pad_editor_saved">Controller layout saved.</string>
     <string name="setting_pad_popup">Gamepad Popup: %1$s</string>
-    <string name="btn_reset_pad">Reset Controller (Auto · 100%% · Popup On)</string>
-    <string name="pad_reset_done">Controller reset: Auto, 100% size, popup on.</string>
+    <string name="btn_reset_pad">Reset Controller (Auto · Default Layout · Popup On)</string>
+    <string name="pad_reset_done">Controller reset: Auto, default layout, popup on.</string>
     <string name="status_data_found">Game data found (%1$s · %2$s).</string>
     <string name="status_source_internal">Internal storage</string>
     <string name="status_source_sdcard">SD card</string>

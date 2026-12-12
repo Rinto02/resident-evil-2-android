@@ -33,13 +33,16 @@ public class PadView extends View {
 
     private static final int GAME = 0, ALWAYS = 2;
 
+    static final String PREF_PAD_CUSTOM = "pad_custom"; // id:fx,fy,size;... normalized
+    static final String PREF_PAD_OPACITY = "pad_opacity"; // 20..100 %
     private static final class Btn {
+        final String id;
         final String glyph, label;
+        float customFx = -1, customFy = -1, customSize = 1f, defR;
         final int bits, vk, kind;
         final RectF r = new RectF();
-        Btn(String glyph, String label, int bits, int kind) { this(glyph, label, bits, 0, kind); }
-        Btn(String glyph, String label, int bits, int vk, int kind) {
-            this.glyph = glyph; this.label = label; this.bits = bits; this.vk = vk; this.kind = kind;
+        Btn(String id, String glyph, String label, int bits, int kind) {
+            this.id = id; this.glyph = glyph; this.label = label; this.bits = bits; this.vk = 0; this.kind = kind;
         }
     }
 
@@ -47,25 +50,29 @@ public class PadView extends View {
             text = new Paint(Paint.ANTI_ALIAS_FLAG), small = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Btn[] btns = {
         // Xbox layout: shoulders, face buttons, dpad, stick clicks, view/menu
-        new Btn("LT", "", LT, GAME),
-        new Btn("LB", "", LB, GAME),
-        new Btn("RT", "", RT, GAME),
-        new Btn("RB", "", RB, GAME),
-        new Btn("Y", "", Y, GAME),
-        new Btn("X", "", X, GAME),
-        new Btn("B", "", B, GAME),
-        new Btn("A", "", A, GAME),
-        new Btn("▲", "", DPAD_UP, GAME),
-        new Btn("▼", "", DPAD_DOWN, GAME),
-        new Btn("◀", "", DPAD_LEFT, GAME),
-        new Btn("▶", "", DPAD_RIGHT, GAME),
-        new Btn("L3", "", LS, GAME),
-        new Btn("R3", "", RS, GAME),
-        new Btn("⧉", "VIEW", BACK, GAME),
-        new Btn("☰", "MENU", START, GAME),
+        new Btn("LT","LT", "", LT, GAME),
+        new Btn("LB","LB", "", LB, GAME),
+        new Btn("RT","RT", "", RT, GAME),
+        new Btn("RB","RB", "", RB, GAME),
+        new Btn("Y","Y", "", Y, GAME),
+        new Btn("X","X", "", X, GAME),
+        new Btn("B","B", "", B, GAME),
+        new Btn("A","A", "", A, GAME),
+        new Btn("DU","▲", "", DPAD_UP, GAME),
+        new Btn("DD","▼", "", DPAD_DOWN, GAME),
+        new Btn("DL","◀", "", DPAD_LEFT, GAME),
+        new Btn("DR","▶", "", DPAD_RIGHT, GAME),
+        new Btn("L3","L3", "", LS, GAME),
+        new Btn("R3","R3", "", RS, GAME),
+        new Btn("VIEW","⧉", "VIEW", BACK, GAME),
+        new Btn("MENU","☰", "MENU", START, GAME),
     };
     private final RectF toggle = new RectF();
-    private boolean shown, contextMode;
+    private boolean shown, contextMode, editMode;
+    private float opacity = 1f;
+    private int selected = -1; // btn index, -1 = stick
+    private float stickFx = -1, stickFy = -1, stickSize = 1f, defStickR;
+    private float dragOffX, dragOffY, pinchDist;
     private final String touchMode;
     private float scale = 1f;
     private int lastW, lastH;
@@ -174,11 +181,66 @@ public class PadView extends View {
         small.setColor(Color.argb(220, 255, 255, 255));
         small.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         small.setTextAlign(Paint.Align.CENTER);
+        loadCustom();
         handler.postDelayed(contextPoll, 600);
     }
 
     private void place(int i, float cx, float cy, float r) {
+        btns[i].defR = r;
+        if (btns[i].customFx >= 0 && lastW > 0) {
+            cx = btns[i].customFx * lastW; cy = btns[i].customFy * lastH; r = r * btns[i].customSize;
+        }
         btns[i].r.set(cx - r, cy - r, cx + r, cy + r);
+    }
+    private int alpha(int a) { return Math.max(0, Math.min(255, Math.round(a * opacity))); }
+    private int argb(int a, int r, int g, int b) { return Color.argb(alpha(a), r, g, b); }
+    public void setEditMode(boolean e) { editMode = e; shown = true; invalidate(); }
+    public String selectedName() { return selected < 0 ? "Joystick" : btns[selected].id; }
+    public float getOpacity() { return opacity; }
+    public void setOpacity(float o) { opacity = Math.max(0.2f, Math.min(1f, o)); invalidate(); }
+    public void adjustSelectedSize(float f) {
+        if (selected < 0) stickSize = Math.max(0.4f, Math.min(2.2f, stickSize * f));
+        else btns[selected].customSize = Math.max(0.4f, Math.min(2.2f, btns[selected].customSize * f));
+        if (lastW > 0) layoutPad(lastW, lastH);
+        invalidate();
+    }
+    public void resetCustom() {
+        for (Btn b : btns) { b.customFx = b.customFy = -1; b.customSize = 1f; }
+        stickFx = stickFy = -1; stickSize = 1f; opacity = 1f;
+        if (lastW > 0) layoutPad(lastW, lastH);
+        invalidate();
+    }
+    private void loadCustom() {
+        try {
+            android.content.SharedPreferences p = getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE);
+            opacity = Math.max(0.2f, Math.min(1f, p.getInt(PREF_PAD_OPACITY, 100) / 100f));
+            String v = p.getString(PREF_PAD_CUSTOM, "");
+            if (v == null || v.isEmpty()) return;
+            for (String part : v.split(";")) {
+                String[] kv = part.split(":");
+                if (kv.length != 2) continue;
+                String[] n = kv[1].split(",");
+                if (n.length != 3) continue;
+                float fx = Float.parseFloat(n[0]), fy = Float.parseFloat(n[1]), sz = Float.parseFloat(n[2]);
+                if ("STICK".equals(kv[0])) { stickFx = fx; stickFy = fy; stickSize = sz; continue; }
+                for (Btn b : btns) if (b.id.equals(kv[0])) { b.customFx = fx; b.customFy = fy; b.customSize = sz; }
+            }
+        } catch (Exception ignored) { }
+    }
+    public void saveCustom() {
+        StringBuilder sb = new StringBuilder();
+        // Save every element (even untouched) so editor layout is exact in game.
+        for (Btn b : btns) {
+            float fx = b.customFx >= 0 ? b.customFx : (lastW > 0 ? b.r.centerX() / lastW : 0);
+            float fy = b.customFy >= 0 ? b.customFy : (lastH > 0 ? b.r.centerY() / lastH : 0);
+            sb.append(b.id).append(':').append(fx).append(',').append(fy).append(',').append(b.customSize).append(';');
+        }
+        float sfx = stickFx >= 0 ? stickFx : (lastW > 0 ? stickCx / lastW : 0);
+        float sfy = stickFy >= 0 ? stickFy : (lastH > 0 ? stickCy / lastH : 0);
+        sb.append("STICK:").append(sfx).append(',').append(sfy).append(',').append(stickSize);
+        getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE).edit()
+            .putString(PREF_PAD_CUSTOM, sb.toString())
+            .putInt(PREF_PAD_OPACITY, Math.round(opacity * 100)).apply();
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -190,7 +252,8 @@ public class PadView extends View {
         // Controller scaling (Tweaks): one unit drives every button,
         // stick and anchor, so the whole pad grows/shrinks together.
         float u = Math.min(w, h) / 12f * scale;
-        stickR = u * 1.75f; stickCx = u * 2.45f; stickCy = h - u * 2.65f;
+        defStickR = u * 1.75f; stickR = defStickR * stickSize; stickCx = u * 2.45f; stickCy = h - u * 2.65f;
+        if (stickFx >= 0) { stickCx = stickFx * w; stickCy = stickFy * h; }
         // All four shoulders EXACTLY the same size (RT looked smaller)
         // and on the same top level: LB first then LT on its side at
         // top-left, RB then RT top-right (below the HUD pill), per
@@ -228,13 +291,15 @@ public class PadView extends View {
     }
 
     @Override protected void onDraw(Canvas cv) {
-        fill.setColor(Color.argb(70, 0, 0, 0));
+        if (editMode) { cv.drawColor(Color.argb(190, 8, 18, 12)); }
+        fill.setColor(argb(70, 0, 0, 0));
         cv.drawRoundRect(toggle, toggle.height() / 2, toggle.height() / 2, fill);
         small.setTextSize(Math.max(22f, toggle.height() * 0.42f));
         cv.drawText(shown ? "Touch ✕" : "Touch", toggle.centerX(), toggle.centerY() + small.getTextSize() / 3, small);
         if (!shown) return;
+        stroke.setAlpha(alpha(110)); small.setAlpha(alpha(220));
         // left joystick: glass ring, direction ticks, light knob
-        fill.setColor(Color.argb(34, 255, 255, 255));
+        fill.setColor(argb(34, 255, 255, 255));
         cv.drawCircle(stickCx, stickCy, stickR, fill);
         cv.drawCircle(stickCx, stickCy, stickR, stroke);
         small.setTextSize(stickR * 0.24f);
@@ -242,12 +307,12 @@ public class PadView extends View {
         cv.drawText("▼", stickCx, stickCy + stickR * 0.88f, small);
         cv.drawText("◀", stickCx - stickR * 0.82f, stickCy + small.getTextSize() / 3, small);
         cv.drawText("▶", stickCx + stickR * 0.82f, stickCy + small.getTextSize() / 3, small);
-        fill.setColor(Color.argb(130, 255, 255, 255));
+        fill.setColor(argb(130, 255, 255, 255));
         cv.drawCircle(stickCx + lx * stickR * 0.55f, stickCy - ly * stickR * 0.55f, stickR * 0.40f, fill);
         for (Btn b : btns) {
             if (!visible(b)) continue;
             boolean down = (b.bits != 0 && (held & b.bits) != 0) || (b.vk != 0 && vkDown[b.vk]);
-            fill.setColor(down ? Color.argb(130, 255, 255, 255) : Color.argb(46, 0, 0, 0));
+            fill.setColor(down ? argb(130, 255, 255, 255) : argb(46, 0, 0, 0));
             RectF r = b.r;
             if (b.bits == LT || b.bits == RT || b.bits == LB || b.bits == RB) {
                 cv.drawRoundRect(r, r.height() * 0.28f, r.height() * 0.28f, fill);
@@ -259,18 +324,25 @@ public class PadView extends View {
             float gs = Math.min(r.width(), r.height()) * 0.44f;
             text.setTextSize(gs);
             float gy = b.label.isEmpty() ? r.centerY() + gs / 3 : r.centerY() + gs * 0.18f;
-            int tc = Color.argb(240, 255, 255, 255);
-            if (b.bits == A) tc = Color.argb(255, 90, 220, 110);
-            else if (b.bits == B) tc = Color.argb(255, 240, 90, 90);
-            else if (b.bits == X) tc = Color.argb(255, 90, 160, 255);
-            else if (b.bits == Y) tc = Color.argb(255, 250, 210, 80);
+            int tc = argb(240, 255, 255, 255);
+            if (b.bits == A) tc = argb(255, 90, 220, 110);
+            else if (b.bits == B) tc = argb(255, 240, 90, 90);
+            else if (b.bits == X) tc = argb(255, 90, 160, 255);
+            else if (b.bits == Y) tc = argb(255, 250, 210, 80);
             text.setColor(tc);
             cv.drawText(b.glyph, r.centerX(), gy, text);
-            text.setColor(Color.argb(240, 255, 255, 255));
+            text.setColor(argb(240, 255, 255, 255));
             if (!b.label.isEmpty()) {
                 small.setTextSize(Math.min(r.width(), r.height()) * 0.20f);
                 cv.drawText(b.label, r.centerX(), r.centerY() + r.height() * 0.34f, small);
             }
+        }
+        if (editMode) {
+            Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+            ring.setStyle(Paint.Style.STROKE); ring.setStrokeWidth(4f);
+            ring.setColor(Color.argb(255, 232, 178, 84));
+            if (selected < 0) cv.drawCircle(stickCx, stickCy, stickR + 6, ring);
+            else cv.drawOval(btns[selected].r, ring);
         }
     }
 
@@ -295,6 +367,7 @@ public class PadView extends View {
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         int a = e.getActionMasked(), idx = e.getActionIndex(), id = e.getPointerId(idx);
+        if (editMode) return editTouch(e, a, idx);
         switch (a) {
         case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {
             int h = hit(e.getX(idx), e.getY(idx));
@@ -323,6 +396,33 @@ public class PadView extends View {
             recompute();
             return true;
         }
+        }
+        return true;
+    }
+
+    private boolean editTouch(MotionEvent e, int a, int idx) {
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        if (e.getPointerCount() == 2) {
+            float d = (float) Math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1));
+            if (a == MotionEvent.ACTION_POINTER_DOWN) pinchDist = d;
+            else if (a == MotionEvent.ACTION_MOVE && pinchDist > 0) {
+                adjustSelectedSize(d / pinchDist); pinchDist = d;
+            }
+            return true;
+        }
+        float x = e.getX(idx), y = e.getY(idx);
+        if (a == MotionEvent.ACTION_DOWN) {
+            int h = hit(x, y);
+            if (h == -3) return true;
+            if (h >= 0) { selected = h; dragOffX = x - btns[h].r.centerX(); dragOffY = y - btns[h].r.centerY(); }
+            else if (h == -1) { selected = -1; dragOffX = x - stickCx; dragOffY = y - stickCy; }
+            invalidate();
+        } else if (a == MotionEvent.ACTION_MOVE) {
+            float nx = Math.max(0, Math.min(lastW, x - dragOffX));
+            float ny = Math.max(0, Math.min(lastH, y - dragOffY));
+            if (selected < 0) { stickFx = nx / lastW; stickFy = ny / lastH; }
+            else { btns[selected].customFx = nx / lastW; btns[selected].customFy = ny / lastH; }
+            layoutPad(lastW, lastH); invalidate();
         }
         return true;
     }

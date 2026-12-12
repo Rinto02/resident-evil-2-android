@@ -170,12 +170,10 @@ public class SottrActivity extends SDLActivity {
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
         touchMode = (in != null && in.hasExtra("touch_mode")) ? in.getStringExtra("touch_mode") : prefs.getString(Launcher.PREF_TOUCH, "auto");
-        int padScale = (in != null && in.hasExtra("pad_scale")) ? in.getIntExtra("pad_scale", 100)
-                : prefs.getInt(Launcher.PREF_PAD_SCALE, 100);
         padPopup = (in != null && in.hasExtra("pad_popup")) ? in.getBooleanExtra("pad_popup", true)
                 : prefs.getBoolean(Launcher.PREF_PAD_POPUP, true);
         if (mLayout != null) {
-            padView = new PadView(this, touchMode, padScale / 100f);
+            padView = new PadView(this, touchMode, 1f);
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 

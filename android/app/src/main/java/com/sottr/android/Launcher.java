@@ -53,7 +53,6 @@ public class Launcher extends Activity {
     static final String PREF_FPS = "fps_cap";      // 30 | 60
     static final String PREF_TOUCH = "touch_mode"; // auto | on | off
     static final String PREF_HUD = "hud_on";       // boolean, default on
-    static final String PREF_PAD_SCALE = "pad_scale"; // on-screen controller size %, 70..120
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
 
     private TextView status, helpView, readyPill, locationView;
@@ -64,7 +63,7 @@ public class Launcher extends Activity {
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
     private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
-    private Button gamepadBtn, padScaleBtn, padPopupBtn, resetPadBtn;
+    private Button gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
         @Override public void onInputDeviceAdded(int deviceId) { updateGamepadButton(); }
@@ -238,8 +237,6 @@ public class Launcher extends Activity {
         else if ("off".equals(touch)) tStr = R.string.touch_off;
         touchBtn.setText(getString(R.string.setting_touch, getString(tStr)));
 
-        if (padScaleBtn != null) padScaleBtn.setText(getString(R.string.setting_pad_scale,
-                p.getInt(PREF_PAD_SCALE, 100)));
         if (padPopupBtn != null) padPopupBtn.setText(getString(R.string.setting_pad_popup,
                 getString(p.getBoolean(PREF_PAD_POPUP, true) ? R.string.hud_on : R.string.hud_off)));
         updateGamepadButton();
@@ -324,7 +321,6 @@ public class Launcher extends Activity {
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
           .append(" touch=").append(p.getString(PREF_TOUCH, "auto"))
-          .append(" pad_scale=").append(p.getInt(PREF_PAD_SCALE, 100))
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true)).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
@@ -768,14 +764,7 @@ public class Launcher extends Activity {
                 showStatus(getString(R.string.gamepad_connected, sb.toString()));
             }
         });
-        // Resizable on-screen controller: 70%..120% in 10% steps.
-        padScaleBtn = featureButton(0, v -> {
-            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            int next = p.getInt(PREF_PAD_SCALE, 100) + 10;
-            if (next > 120) next = 70;
-            p.edit().putInt(PREF_PAD_SCALE, next).apply();
-            updateSettingButtons();
-        });
+        padCustomizeBtn = featureButton(R.string.btn_customize_pad, v -> openPadEditor());
         padPopupBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             p.edit().putBoolean(PREF_PAD_POPUP, !p.getBoolean(PREF_PAD_POPUP, true)).apply();
@@ -784,7 +773,8 @@ public class Launcher extends Activity {
         resetPadBtn = featureButton(R.string.btn_reset_pad, v -> {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putString(PREF_TOUCH, "auto")
-                    .putInt(PREF_PAD_SCALE, 100)
+                    .remove(PadView.PREF_PAD_CUSTOM)
+                    .remove(PadView.PREF_PAD_OPACITY)
                     .putBoolean(PREF_PAD_POPUP, true)
                     .apply();
             updateSettingButtons();
@@ -839,7 +829,7 @@ public class Launcher extends Activity {
         pageTweaks.addView(sectionLabel(R.string.sec_gamepad));
         addFeature(pageTweaks, gamepadBtn);
         addFeature(pageTweaks, touchBtn);
-        addFeature(pageTweaks, padScaleBtn);
+        addFeature(pageTweaks, padCustomizeBtn);
         addFeature(pageTweaks, padPopupBtn);
         addFeature(pageTweaks, resetPadBtn);
         if (clearJitBtn != null) addFeature(pageTweaks, clearJitBtn);
@@ -1050,7 +1040,6 @@ public class Launcher extends Activity {
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
         i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
-        i.putExtra("pad_scale", p.getInt(PREF_PAD_SCALE, 100));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
@@ -1078,6 +1067,65 @@ public class Launcher extends Activity {
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
         startActivityForResult(i, PICK_DRIVER);
+    }
+
+
+    /** Full on-screen controller customization: drag any button/stick anywhere,
+     *  pinch or +/- to resize the selected one, opacity slider, reset, save. */
+    private void openPadEditor() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.argb(255, 8, 18, 12));
+        PadView editor = new PadView(this, "on", 1f);
+        editor.setEditMode(true);
+        root.addView(editor, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        bar.setBackgroundColor(Color.argb(220, 10, 24, 16));
+        TextView title = new TextView(this);
+        title.setText(R.string.pad_editor_title);
+        title.setTextColor(CREAM);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        bar.addView(title);
+        android.widget.SeekBar opacity = new android.widget.SeekBar(this);
+        opacity.setMax(80); // 20..100%
+        opacity.setProgress(Math.round(editor.getOpacity() * 100) - 20);
+        opacity.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar sb, int v, boolean u) {
+                editor.setOpacity((v + 20) / 100f);
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) { }
+        });
+        bar.addView(opacity, new LinearLayout.LayoutParams(dp(150), ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button smaller = new Button(this); smaller.setText("−");
+        smaller.setOnClickListener(v -> editor.adjustSelectedSize(0.9f));
+        bar.addView(smaller);
+        Button bigger = new Button(this); bigger.setText("+");
+        bigger.setOnClickListener(v -> editor.adjustSelectedSize(1.1f));
+        bar.addView(bigger);
+        Button reset = new Button(this); reset.setText(R.string.btn_pad_editor_reset);
+        reset.setOnClickListener(v -> { editor.resetCustom(); opacity.setProgress(80); });
+        bar.addView(reset);
+        Button cancel = new Button(this); cancel.setText(R.string.btn_pad_editor_cancel);
+        bar.addView(cancel);
+        Button done = new Button(this); done.setText(R.string.btn_pad_editor_done);
+        bar.addView(done);
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        root.addView(bar, barLp);
+        ViewGroup content = findViewById(android.R.id.content);
+        content.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        cancel.setOnClickListener(v -> content.removeView(root));
+        done.setOnClickListener(v -> {
+            editor.saveCustom();
+            content.removeView(root);
+            showStatus(R.string.pad_editor_saved);
+        });
     }
 
     private void pickFolder() {

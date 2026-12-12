@@ -9,7 +9,16 @@ CMAKE=$SDK/cmake/3.31.6/bin/cmake
 NINJA=$SDK/cmake/3.31.6/bin/ninja
 BD=$ROOT/build/android-lazy
 mkdir -p "$BD"
-$CMAKE -S "$ROOT/android/native" -B "$BD" -G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA" \
+# ccache: unchanged C/C++ (DXVK/SDL/runtime) becomes cache hits even if
+# Ninja decides to re-run a compile; changed files compile for real.
+export CCACHE_DIR="${CCACHE_DIR:-$ROOT/.ci-cache/ccache}"
+mkdir -p "$CCACHE_DIR"
+LAUNCHER=""
+if command -v ccache >/dev/null 2>&1; then
+  LAUNCHER="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+fi
+# shellcheck disable=SC2086
+$CMAKE -S "$ROOT/android/native" -B "$BD" -G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA" $LAUNCHER \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
   -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release -DW64_LAZY_JIT=ON > "$BD.cmake.log" 2>&1 || { tail -40 "$BD.cmake.log"; exit 1; }
 if [ $# -gt 0 ]; then "$NINJA" -C "$BD" -j"${JOBS:-14}" "$@"; exit $?; fi

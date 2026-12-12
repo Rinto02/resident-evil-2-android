@@ -1,5 +1,12 @@
 # Clean-room Lazy JIT ARM64 Android APK builder (ZERO copyrighted game files;
 # signing keystore comes from repo secrets for stable in-place updates).
+#
+# Caching (save-on-fail): Docker layers via buildx type=gha, plus separate
+# actions/cache restore/save pairs for third-party deps, Cargo, native
+# (Ninja build dir + ccache) and Gradle. Save steps run with if: always()
+# under a per-run unique key, so even a FAILED build saves its partial
+# progress and the next run resumes incrementally (only changed files
+# recompile) instead of starting from zero.
 name: Build Lazy JIT APK (Clean-Room)
 
 on:
@@ -26,6 +33,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Full history so per-file commit times can be restored below;
+          # that is what makes Ninja/Cargo/Gradle rebuild only changed
+          # files instead of everything (fresh checkout mtimes are "now").
+          fetch-depth: 0
 
       - name: Run clean-tree audit (zero copyrighted game bytes)
         run: python3 tools/audit_clean_tree.py
@@ -34,6 +46,95 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
           df -h
+
+      # ---- Docker image with layer cache (apt, Rust, Android SDK/NDK) ----
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (GHA layer cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: docker
+          file: docker/Dockerfile
+          tags: sottrrecomp-build:1
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ---- Restore caches (latest matching prefix wins) ----
+      - name: Restore third-party deps cache
+        id: cache-deps
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party
+          key: deps-${{ hashFiles('tools/fetch_deps.sh') }}
+          restore-keys: |
+            deps-
+
+      - name: Restore Cargo cache (registry + jit/target)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/cargo/registry
+            work/cargo/git
+            jit/target
+          key: cargo-${{ hashFiles('jit/Cargo.lock', 'docker/Dockerfile') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            cargo-${{ hashFiles('jit/Cargo.lock', 'docker/Dockerfile') }}-
+            cargo-
+
+      - name: Restore native cache (Ninja build dir + ccache)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build
+            .ci-cache/ccache
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-
+            native-
+
+      - name: Restore Gradle cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .ci-cache/gradle/caches
+            .ci-cache/gradle/wrapper
+            android/.gradle
+          key: gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties') }}-
+            gradle-
+
+      - name: Prepare cache dirs + restore source mtimes from git
+        run: |
+          mkdir -p .ci-cache/ccache .ci-cache/gradle/caches .ci-cache/gradle/wrapper \
+                   work/cargo/registry work/cargo/git jit/target build third_party android/.gradle
+          # Set each tracked file's mtime to its last commit time. Restored
+          # objects/artifacts are newer than unchanged sources (skip) and
+          # older than files changed in the latest commit (rebuild only
+          # those). Without this, checkout mtimes force a full rebuild.
+          python3 - <<'PY'
+          import os, subprocess
+          out = subprocess.run(
+              ["git", "log", "--format=%ct", "--name-only", "--diff-filter=AMR"],
+              capture_output=True, text=True, check=True).stdout
+          seen, ts = {}, None
+          for line in out.splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              if line.isdigit():
+                  ts = int(line)
+              elif ts is not None and line not in seen:
+                  seen[line] = ts
+          n = 0
+          for path, t in seen.items():
+              if os.path.isfile(path):
+                  os.utime(path, (t, t)); n += 1
+          print(f"restored mtimes for {n} tracked files")
+          PY
+          du -sh third_party work/cargo jit/target build .ci-cache 2>/dev/null || true
 
       # Stable signing identity: decode the persistent keystore from repo
       # secrets so EVERY CI APK has the same signature and installs as an
@@ -69,6 +170,58 @@ jobs:
           ./build.sh --lazy
           ls -lh out/*.apk out/SHA256SUMS.txt
           cat out/SHA256SUMS.txt
+
+      # ---- Save caches even if the build failed (if: always()) ----
+      # Per-run unique keys: a cache entry is immutable, so reusing the
+      # restored key could never record new partial progress.
+      - name: Validate third-party deps before caching
+        id: deps-ok
+        if: always()
+        run: |
+          if [ -f third_party/SDL3-3.2.12/CMakeLists.txt ] \
+             && [ -d third_party/dxvk-native/src ] \
+             && [ -f third_party/libadrenotools/CMakeLists.txt ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "deps incomplete (fetch failed?) — not caching partial third_party"
+          fi
+
+      - name: Save third-party deps cache
+        if: always() && steps.deps-ok.outputs.ok == 'true' && steps.cache-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: third_party
+          key: deps-${{ hashFiles('tools/fetch_deps.sh') }}
+
+      - name: Save Cargo cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/cargo/registry
+            work/cargo/git
+            jit/target
+          key: cargo-${{ hashFiles('jit/Cargo.lock', 'docker/Dockerfile') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save native cache (Ninja build dir + ccache)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build
+            .ci-cache/ccache
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save Gradle cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .ci-cache/gradle/caches
+            .ci-cache/gradle/wrapper
+            android/.gradle
+          key: gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload Lazy JIT APK artifact
         uses: actions/upload-artifact@v4

@@ -48,6 +48,9 @@ if [ "$MODE" = "lazy" ]; then
     -e SOTTR_KEY_PASSWORD="${SOTTR_KEY_PASSWORD:-}" \
     -e SOTTR_KEYSTORE_TYPE="${SOTTR_KEYSTORE_TYPE:-}" \
     -e SOTTR_VERSION_CODE="${SOTTR_VERSION_CODE:-}" \
+    -e CCACHE_DIR="${CCACHE_DIR:-/w/.ci-cache/ccache}" \
+    -e GRADLE_USER_HOME="${GRADLE_USER_HOME:-/w/.ci-cache/gradle}" \
+    -e CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-1}" \
     "$IMAGE" sh tools/build.sh --lazy
 fi
 
@@ -70,4 +73,7 @@ exec docker run --rm -v "$ROOT:/w" -v "$MOUNT:/game:ro" -w /w \
   -e SOTTR_KEY_PASSWORD="${SOTTR_KEY_PASSWORD:-}" \
   -e SOTTR_KEYSTORE_TYPE="${SOTTR_KEYSTORE_TYPE:-}" \
   -e SOTTR_VERSION_CODE="${SOTTR_VERSION_CODE:-}" \
+  -e CCACHE_DIR="${CCACHE_DIR:-/w/.ci-cache/ccache}" \
+  -e GRADLE_USER_HOME="${GRADLE_USER_HOME:-/w/.ci-cache/gradle}" \
+  -e CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-1}" \
   "$IMAGE" sh tools/build.sh --aot "$ARG" $EXTRA_AOT_ARGS

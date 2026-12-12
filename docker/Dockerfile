@@ -3,7 +3,7 @@
 FROM debian:bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      clang lld cmake ninja-build make gdb git curl ca-certificates unzip xz-utils file binutils \
+      clang lld ccache cmake ninja-build make gdb git curl ca-certificates unzip xz-utils file binutils \
       python3 python3-pip pkg-config g++ openjdk-17-jdk-headless \
       glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-tools \
       xvfb x11-utils imagemagick libx11-dev libxext-dev \

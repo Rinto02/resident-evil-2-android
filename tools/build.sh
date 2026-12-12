@@ -40,6 +40,19 @@ cleanup() { rm -rf "$AOT_ASSETS" "$STAGE"; }
 trap cleanup EXIT
 rm -rf "$AOT_ASSETS" "$STAGE"
 
+# CI/local caches live under the repo so actions/cache can restore/save them
+# (the build runs in Docker with the repo mounted at /w). Saved even on
+# failure by the workflow, so a failed build resumes where it stopped.
+export CCACHE_DIR="${CCACHE_DIR:-$ROOT/.ci-cache/ccache}"
+export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$ROOT/.ci-cache/gradle}"
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-1}"
+mkdir -p "$CCACHE_DIR" "$GRADLE_USER_HOME"
+if command -v ccache >/dev/null 2>&1; then
+  ccache --set-config=max_size=2G >/dev/null 2>&1 || true
+  ccache --set-config=compression=true >/dev/null 2>&1 || true
+  ccache --set-config=base_dir="$ROOT" >/dev/null 2>&1 || true
+fi
+
 echo "== 1/7 third-party sources"
 sh tools/fetch_deps.sh
 
@@ -48,9 +61,11 @@ export CARGO_HOME="${CARGO_HOME:-$ROOT/work/cargo}"
 export CC_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
 export AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-if [ ! -f jit/target/aarch64-linux-android/release/libsottrjit.a ] || [ -n "$FORCE" ]; then
-  (cd jit && cargo build --release --target aarch64-linux-android --lib)
-fi
+# Always invoke cargo: with a restored jit/target it is a fast no-op when
+# nothing changed and recompiles only changed crates/files otherwise.
+# (The old skip-if-.a-exists check would silently ship a stale JIT when a
+# restored cache predated a Rust source change.)
+(cd jit && cargo build --release --target aarch64-linux-android --lib)
 
 if [ "$MODE" = "aot" ]; then
   echo "== 2b/7 precompile SOTTR.exe -> aarch64-linux-android AOT bundle ($JOBS threads)"
@@ -145,4 +160,5 @@ rm -f "$OUT.idsig" "$ALIGNED"
 (cd out && sha256sum "$(basename "$OUT")" > SHA256SUMS.txt)
 ls -lh "$OUT"
 cat out/SHA256SUMS.txt
+command -v ccache >/dev/null 2>&1 && ccache -s || true
 echo "done."

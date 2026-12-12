@@ -24,3 +24,4 @@ android/local.properties
 __pycache__/
 *.pyc
 .DS_Store
+.ci-cache/

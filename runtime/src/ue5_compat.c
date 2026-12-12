@@ -28,6 +28,66 @@ extern const char *w64_getenv(const char *name);
 #define FF(i) (c->xmm[(i)].f32[0])
 
 static void u_ret0_(CPU *c) { RET(0); }
+/* ---- MSVC x64 RTTI: dynamic_cast / typeid / cast-to-void ----
+ * vftable[-1] -> CompleteObjectLocator {u32 sig; u32 offset; u32 cdOffset; i32 pTypeDesc;
+ * i32 pHierarchy; i32 pSelf}; all i32 are RVAs from the image base (= COL - pSelf).
+ * Hierarchy {u32 sig; u32 attrs; u32 nBases; i32 pBaseArray}; BaseArray = i32 RVAs of
+ * BaseClassDescriptor {i32 pTypeDesc; u32 nContained; i32 mdisp,pdisp,vdisp; u32 attrs; i32 pHier}. */
+typedef struct { const uint8_t *base; const uint8_t *col; } rtti_ctx_t;
+static int rtti_ctx(const void *obj, rtti_ctx_t *x)
+{
+    if (!obj) return 0;
+    const uint8_t *const *vf = *(const uint8_t *const *const *)obj;
+    if (!vf || (uintptr_t)vf < 0x10000) return 0;
+    const uint8_t *col = vf[-1];
+    if (!col || (uintptr_t)col < 0x10000) return 0;
+    if (*(const uint32_t *)col != 1) return 0;               /* x64 signature */
+    x->col = col; x->base = col - *(const int32_t *)(col + 20);
+    return 1;
+}
+static const uint8_t *rtti_complete(const void *obj, const rtti_ctx_t *x)
+{
+    const uint8_t *p = (const uint8_t *)obj - *(const uint32_t *)(x->col + 4);
+    uint32_t cd = *(const uint32_t *)(x->col + 8);
+    if (cd) p -= *(const int32_t *)((const uint8_t *)obj - cd);
+    return p;
+}
+static int rtti_same_type(const uint8_t *a, const uint8_t *b)
+{
+    return a == b || (a && b && !strcmp((const char *)a + 16, (const char *)b + 16));
+}
+static void *rtti_dyncast(void *obj, const void *target)
+{
+    rtti_ctx_t x;
+    if (!rtti_ctx(obj, &x) || !target) return NULL;
+    const uint8_t *comp = rtti_complete(obj, &x);
+    const uint8_t *hier = x.base + *(const int32_t *)(x.col + 16);
+    uint32_t n = *(const uint32_t *)(hier + 8);
+    const int32_t *arr = (const int32_t *)(x.base + *(const int32_t *)(hier + 12));
+    const uint8_t *found = NULL; int ambiguous = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *bcd = x.base + arr[i];
+        if (!rtti_same_type(x.base + *(const int32_t *)bcd, (const uint8_t *)target)) continue;
+        int32_t mdisp = *(const int32_t *)(bcd + 8), pdisp = *(const int32_t *)(bcd + 12), vdisp = *(const int32_t *)(bcd + 16);
+        const uint8_t *sub = comp + mdisp;                    /* PMD: mdisp, then virtual-base hop */
+        if (pdisp >= 0) { sub += pdisp; sub += *(const int32_t *)(*(const uint8_t *const *)sub + vdisp); }
+        if (found && found != sub) ambiguous = 1;
+        if (!found) found = sub;
+    }
+    return ambiguous ? NULL : (void *)(uintptr_t)found;
+}
+static void rt_dynamic_cast_(CPU *c) { RET((uint64_t)(uintptr_t)rtti_dyncast((void *)(uintptr_t)A(0), (const void *)(uintptr_t)A(3))); }
+static void rt_cast_to_void_(CPU *c)
+{
+    rtti_ctx_t x; void *o = (void *)(uintptr_t)A(0);
+    RET(rtti_ctx(o, &x) ? (uint64_t)(uintptr_t)rtti_complete(o, &x) : 0);
+}
+static void rt_typeid_(CPU *c)
+{
+    rtti_ctx_t x; void *o = (void *)(uintptr_t)A(0);
+    RET(rtti_ctx(o, &x) ? (uint64_t)(uintptr_t)(x.base + *(const int32_t *)(x.col + 12)) : 0);
+}
+
 static void u_ret1_(CPU *c) { RET(1); }
 static void u_retv_(CPU *c) { RETV(); }
 static void u_ret_neg1_(CPU *c) { RET((uint64_t)-1); }
@@ -2522,8 +2582,9 @@ static const w64_export_t ue5_compat_exports[] = {
     { "VCRUNTIME140.dll", "__std_type_info_name", vc_type_info_name_ },
     { "VCRUNTIME140.dll", "__current_exception", vc_current_exception_ },
     { "VCRUNTIME140.dll", "__current_exception_context", vc_current_exception_ctx_ },
-    { "VCRUNTIME140.dll", "__RTDynamicCast", u_ret0_ },
-    { "VCRUNTIME140.dll", "__RTtypeid", u_ret0_ },
+    { "VCRUNTIME140.dll", "__RTDynamicCast", rt_dynamic_cast_ },
+    { "VCRUNTIME140.dll", "__RTtypeid", rt_typeid_ },
+    { "VCRUNTIME140.dll", "__RTCastToVoid", rt_cast_to_void_ },
     { "VCRUNTIME140_1.dll", "__CxxFrameHandler4", vc_CxxFrameHandler4_ },
     /* MSVCP140 */
     { "MSVCP140.dll", "_Mtx_init_in_situ", mtx_init_in_situ_ },

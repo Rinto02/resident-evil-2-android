@@ -106,65 +106,10 @@ public class SottrActivity extends SDLActivity {
         }
     }
 
-    /**
-     * Seed the bundled fresh profile.dat (assets/profile.dat, supplied by
-     * the user from their own PC install) into every location the game may
-     * read it from, only where missing/empty - never overwrite an existing
-     * profile. Primary target is the proven read path (device log
-     * 2026-12-12): Documents/Shadow of the Tomb Raider/<SteamID64>/ under
-     * the user dir. The old Download/profile.dat import failed with
-     * "Permission denied" under scoped storage, so the profile-create
-     * dialog never passed; bundling in the APK removes that dependency.
-     * Runs in getArguments(), before the native game thread starts.
-     */
-    static void seedBundledProfile(android.content.Context ctx, File userDir, File saveDir) {
-        if (ctx == null || userDir == null) return;
-        File docs = new File(userDir, "C/Users/Player/Documents/Shadow of the Tomb Raider");
-        File[] targets = {
-            new File(docs, "76561197960267366/profile.dat"),
-            new File(docs, "76561197960265729/profile.dat"),
-            new File(docs, "profile.dat"),
-            new File(userDir, "steam_saves/profile.dat"),
-            saveDir != null ? new File(saveDir, "profile.dat") : null,
-            saveDir != null ? new File(saveDir, "76561197960267366/profile.dat") : null,
-            saveDir != null ? new File(saveDir, "76561197960265729/profile.dat") : null,
-        };
-        byte[] data = null;
-        for (File out : targets) {
-            if (out == null || (out.exists() && out.length() == 362)) continue; // replace stale/corrupt profile from failed creation
-            try {
-                if (data == null) {
-                    try (InputStream is = ctx.getAssets().open("profile.dat");
-                         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
-                        byte[] buf = new byte[4096];
-                        int n;
-                        while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-                        data = bos.toByteArray();
-                    }
-                }
-                File parent = out.getParentFile();
-                if (parent != null) parent.mkdirs();
-                File tmp = new File(parent, "profile.dat.tmp");
-                try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                    fos.write(data);
-                }
-                if (out.exists()) out.delete();
-                if (tmp.renameTo(out)) {
-                    Log.i("SOTTRRecomp", "[profile] seeded bundled profile.dat -> " + out.getAbsolutePath());
-                } else {
-                    Log.w("SOTTRRecomp", "[profile] seed rename failed -> " + out.getAbsolutePath());
-                }
-            } catch (Throwable t) {
-                Log.w("SOTTRRecomp", "[profile] seed bundled profile failed -> " + out.getAbsolutePath() + ": " + t);
-            }
-        }
-    }
-
     @Override protected String[] getArguments() {
         String g = getIntent() != null ? getIntent().getStringExtra("game_dir") : null;
         String u = getIntent() != null ? getIntent().getStringExtra("user_dir") : null;
         String userPath = u != null ? u : Launcher.userDir(this).getAbsolutePath();
-        seedBundledProfile(this, new File(userPath), Launcher.saveDir(this));
         seedBundledAotCache(this, new File(userPath, "jit_cache"));
         return new String[] {
             g != null ? g : Launcher.gameDir(this).getAbsolutePath(),

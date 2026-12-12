@@ -14,20 +14,16 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * Native mobile touch controls for Shadow of the Tomb Raider (no Xbox pad
- * UI): a left virtual joystick and a right action cluster (jump / interact
- * / axe / crouch / scramble / sprint / aim / bow / survival instinct),
- * pause/settings/menu at top right, drag-anywhere-else camera look.
- * Internally every action drives XInput pad 0 + Windows.Gaming.Input
- * (the game sees its original Xbox controller) AND the matching keyboard
- * key, because the game asks for keyboard input at its dialogs
- * ("[Enter] YES [Esc] NO") and only reads keys via raw input.
- *
- * Context buttons: nativeInputContext() reports prompt state (cursor
- * shown = menus/dialogs, profile-create dialog likely). In context mode
- * the action cluster is replaced by YES/NO + arrows; in gameplay
- * (cursor hidden) the action cluster shows. A ⌨ toggle opens a full
- * keyboard grid linking every key the game asks for.
+ * Xbox gamepad layout overlay for Shadow of the Tomb Raider: LT/LB and
+ * RT/RB shoulders, D-pad, left/right sticks, coloured A/B/X/Y, View/Menu.
+ * The game prompts A/B at its dialogs ("A YES / B NO"), so A/B here are
+ * the confirm/cancel buttons. Internally every button drives XInput
+ * pad 0 + Windows.Gaming.Input (the game sees its original Xbox
+ * controller) AND the matching keyboard key (A=Enter, B=Esc at dialogs;
+ * A=Space jump, B=C crouch in gameplay), because the game also asks for
+ * keyboard input and only reads keys via raw input. No keyboard grid.
+ * Drag anywhere else = camera look; a real hardware gamepad still works
+ * alongside (merged in native code) and hides this overlay.
  */
 public class PadView extends View {
     static final int DPAD_UP = 0x1, DPAD_DOWN = 0x2, DPAD_LEFT = 0x4, DPAD_RIGHT = 0x8;
@@ -35,7 +31,7 @@ public class PadView extends View {
     static final int A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
     static final int LT = 1 << 16, RT = 1 << 17;
 
-    private static final int GAME = 0, CONTEXT = 1, ALWAYS = 2, KEYS = 3;
+    private static final int GAME = 0, ALWAYS = 2;
 
     private static final class Btn {
         final String glyph, label;
@@ -50,46 +46,26 @@ public class PadView extends View {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
             text = new Paint(Paint.ANTI_ALIAS_FLAG), small = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Btn[] btns = {
-        // gameplay action cluster (screenshot layout, right side)
-        new Btn("⤴", "JUMP", A, GAME),
-        new Btn("✋", "USE", X, GAME),
-        new Btn("⛏", "AXE", RB, GAME),
-        new Btn("⤵", "CROUCH", B, GAME),
-        new Btn("≫", "DODGE", LB, GAME),
-        new Btn("»", "SPRINT", LS, GAME),
-        new Btn("◎", "AIM", LT, GAME),
-        new Btn("➹", "BOW", RT, GAME),
-        new Btn("◉", "INSTINCT", RS, GAME),
-        new Btn("+", "HEAL", DPAD_UP, GAME),
-        new Btn("▦", "MAP", BACK, GAME),
-        // context / prompt buttons (only when the game asks for input)
-        new Btn("✓", "YES", A, CONTEXT),
-        new Btn("✕", "NO", B, CONTEXT),
-        new Btn("▲", "", DPAD_UP, CONTEXT),
-        new Btn("▼", "", DPAD_DOWN, CONTEXT),
-        new Btn("◀", "", DPAD_LEFT, CONTEXT),
-        new Btn("▶", "", DPAD_RIGHT, CONTEXT),
-        // top-right, always
-        new Btn("❚❚", "", START, ALWAYS),          // pause
-        new Btn("⚙", "", 0, 0x1B, ALWAYS),         // settings = Esc
-        new Btn("☰", "", BACK, ALWAYS),            // menu/map
-        // keyboard grid: every key the game asks for (pure VK, no pad bit)
-        new Btn("Enter", "", 0, 0x0D, KEYS), new Btn("Esc", "", 0, 0x1B, KEYS),
-        new Btn("Space", "", 0, 0x20, KEYS), new Btn("Shift", "", 0, 0x10, KEYS),
-        new Btn("Ctrl", "", 0, 0x11, KEYS), new Btn("Tab", "", 0, 0x09, KEYS),
-        new Btn("W", "", 0, 0x57, KEYS), new Btn("A", "", 0, 0x41, KEYS),
-        new Btn("S", "", 0, 0x53, KEYS), new Btn("D", "", 0, 0x44, KEYS),
-        new Btn("E", "", 0, 0x45, KEYS), new Btn("F", "", 0, 0x46, KEYS),
-        new Btn("Q", "", 0, 0x51, KEYS), new Btn("C", "", 0, 0x43, KEYS),
-        new Btn("R", "", 0, 0x52, KEYS), new Btn("H", "", 0, 0x48, KEYS),
-        new Btn("M", "", 0, 0x4D, KEYS), new Btn("V", "", 0, 0x56, KEYS),
-        new Btn("1", "", 0, 0x31, KEYS), new Btn("2", "", 0, 0x32, KEYS),
-        new Btn("3", "", 0, 0x33, KEYS), new Btn("4", "", 0, 0x34, KEYS),
-        new Btn("↑", "", 0, 0x26, KEYS), new Btn("↓", "", 0, 0x28, KEYS),
-        new Btn("←", "", 0, 0x25, KEYS), new Btn("→", "", 0, 0x27, KEYS),
+        // Xbox layout: shoulders, face buttons, dpad, stick clicks, view/menu
+        new Btn("LT", "", LT, GAME),
+        new Btn("LB", "", LB, GAME),
+        new Btn("RT", "", RT, GAME),
+        new Btn("RB", "", RB, GAME),
+        new Btn("Y", "", Y, GAME),
+        new Btn("X", "", X, GAME),
+        new Btn("B", "", B, GAME),
+        new Btn("A", "", A, GAME),
+        new Btn("▲", "", DPAD_UP, GAME),
+        new Btn("▼", "", DPAD_DOWN, GAME),
+        new Btn("◀", "", DPAD_LEFT, GAME),
+        new Btn("▶", "", DPAD_RIGHT, GAME),
+        new Btn("L3", "", LS, GAME),
+        new Btn("R3", "", RS, GAME),
+        new Btn("⧉", "VIEW", BACK, GAME),
+        new Btn("☰", "MENU", START, GAME),
     };
-    private final RectF toggle = new RectF(), keysToggle = new RectF(), ctxToggle = new RectF();
-    private boolean shown, keysShown, contextMode, contextForced;
+    private final RectF toggle = new RectF();
+    private boolean shown, contextMode;
     private float lookX, lookY;
     static final float LOOK_GAIN = 1.0f;
     private final SparseArray<Integer> owner = new SparseArray<>();
@@ -101,7 +77,7 @@ public class PadView extends View {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable contextPoll = new Runnable() {
         @Override public void run() {
-            if (!contextForced) {
+            {
                 try {
                     int ctx = SottrActivity.nativeInputContext();
                     boolean want = (ctx & 3) != 0; // cursor shown or profile prompt
@@ -171,50 +147,33 @@ public class PadView extends View {
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         float u = Math.min(w, h) / 12f;
         stickR = u * 1.55f; stickCx = u * 2.3f; stickCy = h - u * 2.6f;
-        // right action cluster, big JUMP like the reference screenshot
-        place(0, w - u * 2.8f, h - u * 3.0f, u * 1.02f);   // JUMP
-        place(1, w - u * 4.8f, h - u * 4.7f, u * 0.76f);   // USE
-        place(2, w - u * 1.8f, h - u * 6.0f, u * 0.70f);   // AXE
-        place(3, w - u * 6.4f, h - u * 3.3f, u * 0.70f);   // CROUCH
-        place(4, w - u * 1.45f, h - u * 4.15f, u * 0.70f); // DODGE
-        place(5, w - u * 1.7f, h - u * 1.5f, u * 0.70f);   // SPRINT
-        place(6, w - u * 6.1f, h - u * 1.5f, u * 0.70f);   // AIM
-        place(7, w - u * 4.4f, h - u * 1.5f, u * 0.76f);   // BOW
-        place(8, w - u * 7.8f, h - u * 1.5f, u * 0.66f);   // INSTINCT
-        place(9, w - u * 6.6f, h - u * 5.3f, u * 0.54f);   // HEAL
-        place(10, u * 1.0f, u * 3.4f, u * 0.60f);           // MAP (left, below keys toggle)
-        // context YES/NO + arrows, bottom centre
-        place(11, w / 2f + u * 1.9f, h - u * 2.3f, u * 0.95f); // YES
-        place(12, w / 2f - u * 1.9f, h - u * 2.3f, u * 0.95f); // NO
-        float ax = w / 2f, ay = h - u * 5.2f, ar = u * 0.52f, ad = u * 1.05f;
-        place(13, ax, ay - ad, ar); place(14, ax, ay + ad, ar);
-        place(15, ax - ad, ay, ar); place(16, ax + ad, ay, ar);
-        // top right pause / settings / menu (below the HUD pill)
-        place(17, w - u * 2.5f, u * 2.0f, u * 0.62f);
-        place(18, w - u * 1.05f, u * 2.0f, u * 0.62f);
-        place(19, w - u * 1.05f, u * 3.45f, u * 0.62f);
-        // keyboard grid, bottom centre rows
-        int cols = 9;
-        float kw = u * 1.55f, kh = u * 0.95f;
-        float x0 = w / 2f - cols * kw / 2f, y0 = h - u * 4.4f;
-        for (int i = 20; i < btns.length; i++) {
-            int k = i - 20, col = k % cols, row = k / cols;
-            btns[i].r.set(x0 + col * kw + 3, y0 + row * kh + 3,
-                    x0 + (col + 1) * kw - 3, y0 + (row + 1) * kh - 3);
-        }
+        // Xbox shoulders top corners (angled pairs like GameHub)
+        place(0, u * 1.6f, u * 1.15f, u * 0.78f);          // LT
+        place(1, u * 3.6f, u * 1.35f, u * 0.70f);          // LB
+        place(2, w - u * 1.6f, u * 1.15f, u * 0.78f);      // RT
+        place(3, w - u * 3.6f, u * 1.35f, u * 0.70f);      // RB
+        // ABXY diamond right side
+        float fx = w - u * 3.1f, fy = h - u * 4.1f, fr = u * 0.82f, fd = u * 1.55f;
+        place(4, fx, fy - fd, fr);                          // Y
+        place(5, fx - fd, fy, fr);                          // X
+        place(6, fx + fd, fy, fr);                          // B
+        place(7, fx, fy + fd, fr);                          // A
+        // D-pad cross left-centre
+        float dx = u * 5.6f, dy = h - u * 3.1f, dr = u * 0.58f, dd = u * 1.02f;
+        place(8, dx, dy - dd, dr); place(9, dx, dy + dd, dr);
+        place(10, dx - dd, dy, dr); place(11, dx + dd, dy, dr);
+        // stick clicks + view/menu bottom centre
+        place(12, u * 2.3f, h - u * 5.6f, u * 0.58f);       // L3
+        place(13, w - u * 7.6f, h - u * 1.7f, u * 0.58f);  // R3
+        place(14, w / 2f - u * 1.7f, h - u * 1.35f, u * 0.72f); // VIEW
+        place(15, w / 2f + u * 1.7f, h - u * 1.35f, u * 0.72f); // MENU
         toggle.set(w / 2f - u * 0.95f, u * 0.25f, w / 2f + u * 0.95f, u * 0.95f);
-        keysToggle.set(u * 0.35f, u * 0.35f, u * 1.65f, u * 1.25f);
-        ctxToggle.set(u * 0.35f, u * 1.55f, u * 1.65f, u * 2.45f);
         text.setTextSize(u * 0.52f);
         small.setTextSize(u * 0.30f);
     }
 
     private boolean visible(Btn b) {
-        if (!shown) return false;
-        if (b.kind == ALWAYS) return true;
-        if (b.kind == KEYS) return keysShown;
-        if (keysShown) return false;
-        return b.kind == (contextMode ? CONTEXT : GAME);
+        return shown;
     }
 
     @Override protected void onDraw(Canvas cv) {
@@ -223,15 +182,6 @@ public class PadView extends View {
         small.setTextSize(Math.max(22f, toggle.height() * 0.42f));
         cv.drawText(shown ? "Touch ✕" : "Touch", toggle.centerX(), toggle.centerY() + small.getTextSize() / 3, small);
         if (!shown) return;
-        // ⌨ and prompt toggles, top left
-        for (int i = 0; i < 2; i++) {
-            RectF r = i == 0 ? keysToggle : ctxToggle;
-            boolean on = i == 0 ? keysShown : contextMode;
-            fill.setColor(on ? Color.argb(120, 255, 255, 255) : Color.argb(48, 0, 0, 0));
-            cv.drawRoundRect(r, r.height() * 0.28f, r.height() * 0.28f, fill);
-            cv.drawRoundRect(r, r.height() * 0.28f, r.height() * 0.28f, stroke);
-            cv.drawText(i == 0 ? "⌨ Keys" : "✓/✕", r.centerX(), r.centerY() + small.getTextSize() / 3, small);
-        }
         // left joystick: glass ring, direction ticks, light knob
         fill.setColor(Color.argb(34, 255, 255, 255));
         cv.drawCircle(stickCx, stickCy, stickR, fill);
@@ -248,17 +198,24 @@ public class PadView extends View {
             boolean down = (b.bits != 0 && (held & b.bits) != 0) || (b.vk != 0 && vkDown[b.vk]);
             fill.setColor(down ? Color.argb(130, 255, 255, 255) : Color.argb(46, 0, 0, 0));
             RectF r = b.r;
-            if (b.kind == KEYS || b.kind == ALWAYS) {
+            if (b.bits == LT || b.bits == RT || b.bits == LB || b.bits == RB) {
                 cv.drawRoundRect(r, r.height() * 0.28f, r.height() * 0.28f, fill);
                 cv.drawRoundRect(r, r.height() * 0.28f, r.height() * 0.28f, stroke);
             } else {
                 cv.drawOval(r, fill);
                 cv.drawOval(r, stroke);
             }
-            float gs = Math.min(r.width(), r.height()) * (b.kind == KEYS ? 0.34f : 0.44f);
+            float gs = Math.min(r.width(), r.height()) * 0.44f;
             text.setTextSize(gs);
             float gy = b.label.isEmpty() ? r.centerY() + gs / 3 : r.centerY() + gs * 0.18f;
+            int tc = Color.argb(240, 255, 255, 255);
+            if (b.bits == A) tc = Color.argb(255, 90, 220, 110);
+            else if (b.bits == B) tc = Color.argb(255, 240, 90, 90);
+            else if (b.bits == X) tc = Color.argb(255, 90, 160, 255);
+            else if (b.bits == Y) tc = Color.argb(255, 250, 210, 80);
+            text.setColor(tc);
             cv.drawText(b.glyph, r.centerX(), gy, text);
+            text.setColor(Color.argb(240, 255, 255, 255));
             if (!b.label.isEmpty()) {
                 small.setTextSize(Math.min(r.width(), r.height()) * 0.20f);
                 cv.drawText(b.label, r.centerX(), r.centerY() + r.height() * 0.34f, small);
@@ -269,8 +226,6 @@ public class PadView extends View {
     private int hit(float x, float y) {
         if (toggle.contains(x, y)) return -3;
         if (!shown) return -2;
-        if (keysToggle.contains(x, y)) return -5;
-        if (ctxToggle.contains(x, y)) return -6;
         int best = -2; float bestDist = Float.MAX_VALUE;
         for (int i = 0; i < btns.length; i++) {
             if (!visible(btns[i])) continue;
@@ -298,8 +253,6 @@ public class PadView extends View {
                     + (h >= 0 ? " btn=" + btns[h].glyph + "/" + btns[h].label : "")
                     + " ctx=" + contextMode + " x=" + (int) e.getX(idx) + " y=" + (int) e.getY(idx));
             if (h == -3) { shown = !shown; release(); invalidate(); return true; }
-            if (h == -5) { keysShown = !keysShown; release(); invalidate(); return true; }
-            if (h == -6) { contextForced = true; contextMode = !contextMode; release(); invalidate(); return true; }
             owner.put(id, h);
             if (h == -2) { rsX0 = lookX = e.getX(idx); rsY0 = lookY = e.getY(idx); rsT0 = e.getEventTime(); rsMoved = false; }
             recompute();
@@ -353,16 +306,22 @@ public class PadView extends View {
 
     private void release() { owner.clear(); lx = ly = 0; stickBits = 0; recompute(); }
 
-    /* Every action also sends its keyboard key: dialogs prompt for
-     * Enter/Esc, gameplay keys are Space/E/F/C/Q/Shift/Tab/M/H/R/1-4.
-     * A/JUMP/YES = Enter+Space, B/CROUCH/NO = Esc+C, USE = E, AXE = F,
-     * DODGE/SPRINT = Shift, INSTINCT = Q, MAP = M, AIM = right mouse,
-     * BOW = left mouse (VK 0x01/0x02 routed to nativeMouseButton). */
-    private static final int[][] KEY_MAP = {
-        {A, 0x0D}, {A, 0x20}, {START, 0x1B}, {B, 0x1B}, {B, 0x43},
+    /* Every button also sends its keyboard key. At dialogs/menus
+     * (contextMode: cursor shown or profile prompt) A sends ONLY Enter
+     * and B ONLY Esc - the extra Space/C gameplay keys sent alongside
+     * before could cancel/toggle the YES/NO choice. In gameplay A=Space
+     * (jump), B=C (crouch), X=E, Y=Tab, LB=Shift, RB=F, LT/RMB aim,
+     * RT/LMB bow, L3=Shift sprint, R3=Q instinct, View=M map,
+     * Menu=Esc, D-pad=arrows (+H heal on Up in gameplay). */
+    private static final int[][] KEY_MAP_DIALOG = {
+        {A, 0x0D}, {B, 0x1B}, {START, 0x0D}, {BACK, 0x1B},
         {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
-        {X, 0x45}, {RB, 0x46}, {LB, 0x10}, {LS, 0x10}, {RS, 0x51},
-        {BACK, 0x4D}, {LT, 0x02}, {RT, 0x01}, {Y, 0x09},
+    };
+    private static final int[][] KEY_MAP_GAME = {
+        {A, 0x20}, {B, 0x43}, {START, 0x1B}, {BACK, 0x4D},
+        {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
+        {X, 0x45}, {Y, 0x09}, {LB, 0x10}, {RB, 0x46}, {LS, 0x10}, {RS, 0x51},
+        {LT, 0x02}, {RT, 0x01},
     };
     private void recompute() {
         held = stickBits;
@@ -373,7 +332,7 @@ public class PadView extends View {
             held |= btns[oh].bits;
             if (btns[oh].vk != 0) want[btns[oh].vk] = true;
         }
-        for (int[] m : KEY_MAP) if ((held & m[0]) != 0) want[m[1]] = true;
+        for (int[] m : (contextMode ? KEY_MAP_DIALOG : KEY_MAP_GAME)) if ((held & m[0]) != 0) want[m[1]] = true;
         // HEAL (dpad-up in gameplay) also presses H.
         if (!contextMode && (held & DPAD_UP) != 0) want[0x48] = true;
         for (int vk = 0; vk < 256; vk++) {

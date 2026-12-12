@@ -3,6 +3,8 @@
  */
 #include "w64.h"
 #include <dirent.h>
+#include <errno.h>
+#include <string.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -53,13 +55,13 @@ static int copy_file(const char *src, const char *dst)
 {
     if (!strcmp(src, dst) || file_nonempty(dst)) return 0;
     FILE *in = fopen(src, "rb");
-    if (!in) return 0;
+    if (!in) { w64_log("[profile] seed copy cannot read %s: %s", src, strerror(errno)); return 0; }
     char dir[1400];
     snprintf(dir, sizeof dir, "%s", dst);
     char *slash = strrchr(dir, '/');
     if (slash) { *slash = 0; mkdirs_(dir); }
     FILE *out = fopen(dst, "wb");
-    if (!out) { fclose(in); return 0; }
+    if (!out) { w64_log("[profile] seed copy cannot write %s: %s", dst, strerror(errno)); fclose(in); return 0; }
     char buf[8192]; size_t n; int ok = 1;
     while ((n = fread(buf, 1, sizeof buf, in)) > 0)
         if (fwrite(buf, 1, n, out) != n) { ok = 0; break; }

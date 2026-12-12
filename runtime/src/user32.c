@@ -1214,7 +1214,14 @@ static void GetRawInputData_(CPU *c)
         if ((int32_t)(r.seq + 1 - g_ri_read) > 0) g_ri_read = r.seq + 1;
         pthread_mutex_unlock(&g_rimu);
     }
-    if (input_log() || r.type == 1) w64_log("[u32-ri] GetRawInputData h=%#llx cmd=%#x type=%u -> %u", (unsigned long long)A(0), cmd, r.type, need);
+    if (r.type == 1) {
+        uint16_t make, flags, vkey; uint32_t msg;
+        memcpy(&make, r.data, 2); memcpy(&flags, r.data + 2, 2);
+        memcpy(&vkey, r.data + 6, 2); memcpy(&msg, r.data + 8, 4);
+        if (vkey == 0x0D || vkey == 0x1B || input_log())
+            w64_log("[u32-ri] GetRawInputData kbd make=%#x flags=%#x vkey=%#x msg=%#x -> %u",
+                    make, flags, vkey, msg, need);
+    } else if (input_log()) w64_log("[u32-ri] GetRawInputData h=%#llx cmd=%#x type=%u -> %u", (unsigned long long)A(0), cmd, r.type, need);
     RET(need);
 }
 static void q_drop_wm_input_upto(uint32_t seq_end)

@@ -444,12 +444,37 @@ static void wgi_stub_(CPU *c)
     RET(0x80004001u);
 }
 
-/* ---- events: controller is always present in the list; handlers are
- * recorded (token returned) but not invoked synchronously from inside
- * add_* (reentrancy/deadlock risk if the caller holds its input lock).
- * Callers that only wait for GamepadAdded instead of enumerating
- * get_Gamepads would show up here in the log. ---- */
-static struct { uint64_t handler; int64_t token; int which; } g_wgi_handlers[32];
+/* ---- events: controller is always present in the list. Added handlers
+ * are NOT invoked synchronously from inside add_* (reentrancy/deadlock
+ * risk if the caller holds its input lock); instead delivery is queued
+ * and fired at the start of the next statics call (get_Gamepads /
+ * get_RawGameControllers / FromGameController) on the game's own input
+ * thread. Device log 2026-12-12: handlers were never invoked at all and
+ * the game re-enumerated RawGameControllers+FromGameController thousands
+ * of times without ever logging a button reading - it never registered
+ * the controller as added, so A at the profile dialog was never read.
+ * On Windows GamepadAdded fires for already-connected pads too. ---- */
+static struct { uint64_t handler; int64_t token; int which; int pending; } g_wgi_handlers[32];
+static void wgi_deliver_added(CPU *c)
+{
+    for (int i = 0; i < 32; i++) {
+        if (!g_wgi_handlers[i].handler || !g_wgi_handlers[i].pending) continue;
+        g_wgi_handlers[i].pending = 0;
+        int raw = g_wgi_handlers[i].which == 2;
+        wgi_obj_t *statics = raw ? g_raw_statics : g_gp_statics;
+        wgi_obj_t *item = raw ? g_raw : g_gamepad;
+        uint64_t handler = g_wgi_handlers[i].handler;
+        uint64_t vtbl = handler > 0x10000 ? rd64(handler) : 0;
+        uint64_t invoke = vtbl > 0x10000 ? rd64(vtbl + 24) : 0; /* ITypedEventHandler::Invoke slot 3 */
+        w64_log("[wgi] delivering %sAdded handler=%#llx invoke=%#llx (%s)",
+                raw ? "RawGameController" : "Gamepad",
+                (unsigned long long)handler, (unsigned long long)invoke, W64_PAD_NAME);
+        if (invoke > 0x10000 && statics && item)
+            w64_call(c, invoke, 3, handler,
+                     (uint64_t)(uintptr_t)&statics->ifaces[0],
+                     (uint64_t)(uintptr_t)&item->ifaces[0]);
+    }
+}
 static int64_t g_wgi_token_seq;
 static void wgi_add_event(CPU *c, int which, const char *name)
 {
@@ -459,6 +484,7 @@ static void wgi_add_event(CPU *c, int which, const char *name)
             g_wgi_handlers[i].handler = A(1);
             g_wgi_handlers[i].token = token;
             g_wgi_handlers[i].which = which;
+            g_wgi_handlers[i].pending = (which == 0 || which == 2); /* Added only */
             break;
         }
     if (A(2)) wr64(A(2), (uint64_t)token);
@@ -489,6 +515,7 @@ WGI_EVENT(6, UserChanged)
 /* ---- statics ---- */
 static void wgi_get_Gamepads_(CPU *c)
 {
+    wgi_deliver_added(c);
     if (!A(1)) RET(0x80004003u);
     static unsigned n;
     if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 20)
@@ -499,6 +526,7 @@ static void wgi_get_Gamepads_(CPU *c)
 }
 static void wgi_get_RawGameControllers_(CPU *c)
 {
+    wgi_deliver_added(c);
     if (!A(1)) RET(0x80004003u);
     static unsigned n;
     if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 20)
@@ -509,11 +537,13 @@ static void wgi_get_RawGameControllers_(CPU *c)
 }
 static void wgi_FromGameController_(CPU *c)   /* (controller, out**) on statics */
 {
+    wgi_deliver_added(c);
     wgi_obj_t *o = wgi_self(c);
     if (!A(2)) RET(0x80004003u);
     wgi_obj_t *item = (o && o->kind == K_RAW_STATICS) ? g_raw : g_gamepad;
+    { static unsigned n; if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 20)
     w64_log("[wgi] %s FromGameController(%#llx) -> %s", wgi_kind_name(o),
-            (unsigned long long)A(1), wgi_kind_name(item));
+            (unsigned long long)A(1), wgi_kind_name(item)); }
     if (!A(1)) { wr64(A(2), 0); RET(0); }
     wgi_addref_obj(item);
     wr64(A(2), (uint64_t)(uintptr_t)&item->ifaces[0]);
@@ -583,8 +613,9 @@ static void wgi_Gamepad_GetCurrentReading_(CPU *c)
     memcpy(r, &ts, 8);
     memcpy(r + 8, &btn, 4);
     memcpy(r + 16, v, sizeof v);
-    static uint32_t prev; static unsigned nlog, first;
+    static uint32_t prev; static unsigned nlog, first, polls;
     if (!first) { first = 1; w64_log("[wgi] Gamepad GetCurrentReading first poll buttons=%#x", btn); }
+    if ((++polls % 1800) == 0) w64_log("[wgi] Gamepad GetCurrentReading polls=%u buttons=%#x", polls, btn);
     if (btn != prev) { prev = btn;
         if (__atomic_add_fetch(&nlog, 1, __ATOMIC_RELAXED) <= 200)
             w64_log("[wgi] Gamepad reading buttons=%#x lt=%.2f rt=%.2f lx=%.2f ly=%.2f rx=%.2f ry=%.2f",

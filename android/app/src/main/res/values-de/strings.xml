@@ -44,7 +44,7 @@
     <string name="status_data_found">Spieldaten gefunden (%1$s · %2$s).</string>
     <string name="status_source_internal">Interner Speicher</string>
     <string name="status_source_sdcard">SD-Karte</string>
-    <string name="status_source_hub">OBB / Plum Hub</string>
+    <string name="status_source_hub">OBB</string>
     <string name="status_no_data">Noch keine Spieldaten. Bitte deine PC-Version von Shadow of the Tomb Raider importieren oder per USB/SD-Karte kopieren.</string>
     <string name="status_jit_cache_cleared">JIT-Code-Cache geleert. Funktionen werden beim nächsten Start frisch kompiliert.</string>
     <string name="status_jit_cache_empty">leer</string>

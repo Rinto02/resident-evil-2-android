@@ -146,16 +146,16 @@ public class PadView extends View {
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         float u = Math.min(w, h) / 12f;
-        stickR = u * 1.55f; stickCx = u * 2.3f; stickCy = h - u * 2.6f;
-        // All four shoulders EXACTLY the same size (RT looked smaller).
-        // RB/RT stay top-right (RT outer, RB inner, below the HUD pill);
-        // LT/LB move below the D-pad, in the middle of the left cluster
-        // (right of the joystick), per user layout 2026-12-12.
+        stickR = u * 1.75f; stickCx = u * 2.45f; stickCy = h - u * 2.65f;
+        // All four shoulders EXACTLY the same size (RT looked smaller)
+        // and on the same top level: LB first then LT on its side at
+        // top-left, RB then RT top-right (below the HUD pill), per
+        // user layout 2026-12-12.
         float shR = u * 0.74f;
-        place(0, u * 4.7f, h - u * 3.55f, shR);             // LT (below D-pad, middle)
-        place(1, u * 6.6f, h - u * 3.55f, shR);             // LB
-        place(2, w - u * 1.7f, u * 2.35f, shR);             // RT
+        place(1, u * 1.7f, u * 2.35f, shR);                 // LB first (top-left)
+        place(0, u * 3.6f, u * 2.35f, shR);                 // LT on its side
         place(3, w - u * 3.6f, u * 2.35f, shR);             // RB
+        place(2, w - u * 1.7f, u * 2.35f, shR);             // RT
         // ABXY diamond right side
         float fx = w - u * 3.1f, fy = h - u * 4.1f, fr = u * 0.82f, fd = u * 1.55f;
         place(4, fx, fy - fd, fr);                          // Y

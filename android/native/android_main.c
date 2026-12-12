@@ -828,6 +828,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     snprintf(scr, sizeof scr, "%dx%d", g_sw, g_sh);
     setenv("W64_SCREEN", scr, 1);
     seed_sottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
+    { extern void w64_seed_profile(void); w64_seed_profile(); }
 
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
     w64_log("[diag] GPU: %s", sottrGetDetectedGpu());

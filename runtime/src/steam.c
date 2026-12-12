@@ -19,9 +19,96 @@ static void steam_save_dir(char *dir, size_t cap)
     mkdir(dir, 0777);
 }
 
+/* ---- User-supplied profile.dat import ----
+ * First boot stops at "Failed to load profile. Create new? [Enter] YES"
+ * and input there is unreliable. The profile itself is a game-generated
+ * file, so it is NOT bundled (clean-room: zero game files in git/APK).
+ * Instead, if the user drops their own profile.dat (e.g. copied from a PC
+ * install) into any accessible spot, copy it into every location the game
+ * may read it from, only where missing/empty - never overwrite an
+ * existing profile. Sources checked, in order:
+ *   <save dir>/profile.dat            (already in place)
+ *   <user dir>/profile.dat, <game dir>/profile.dat
+ *   /storage/emulated/0/Download/profile.dat, /storage/emulated/0/profile.dat
+ * Targets: <save dir>, <user dir>/steam_saves, and the Documents path
+ * (C:\Users\Player\Documents\Shadow of the Tomb Raider). */
+static void mkdirs_(const char *path)
+{
+    char buf[1400];
+    snprintf(buf, sizeof buf, "%s", path);
+    for (char *p = buf + 1; *p; p++)
+        if (*p == '/') { *p = 0; mkdir(buf, 0777); *p = '/'; }
+    mkdir(buf, 0777);
+}
+static int file_nonempty(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && st.st_size > 0;
+}
+static int copy_file(const char *src, const char *dst)
+{
+    if (!strcmp(src, dst) || file_nonempty(dst)) return 0;
+    FILE *in = fopen(src, "rb");
+    if (!in) return 0;
+    char dir[1400];
+    snprintf(dir, sizeof dir, "%s", dst);
+    char *slash = strrchr(dir, '/');
+    if (slash) { *slash = 0; mkdirs_(dir); }
+    FILE *out = fopen(dst, "wb");
+    if (!out) { fclose(in); return 0; }
+    char buf[8192]; size_t n; int ok = 1;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+        if (fwrite(buf, 1, n, out) != n) { ok = 0; break; }
+    fclose(in);
+    if (fclose(out) != 0) ok = 0;
+    if (!ok) unlink(dst);
+    return ok;
+}
+void w64_seed_profile(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    char savedir[1100];
+    steam_save_dir(savedir, sizeof savedir);
+    char targets[3][1400];
+    snprintf(targets[0], sizeof targets[0], "%s/profile.dat", savedir);
+    snprintf(targets[1], sizeof targets[1], "%s/steam_saves/profile.dat",
+             w64_userdir[0] ? w64_userdir : ".");
+    snprintf(targets[2], sizeof targets[2],
+             "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/profile.dat",
+             w64_userdir[0] ? w64_userdir : ".");
+    if (file_nonempty(targets[0]) && file_nonempty(targets[1])) {
+        w64_log("[profile] profile.dat present in save dir, no seed needed");
+        return;
+    }
+    char sources[5][1400];
+    snprintf(sources[0], sizeof sources[0], "%s", targets[0]);
+    snprintf(sources[1], sizeof sources[1], "%s/profile.dat",
+             w64_userdir[0] ? w64_userdir : ".");
+    snprintf(sources[2], sizeof sources[2], "%s/profile.dat",
+             w64_gamedir[0] ? w64_gamedir : ".");
+    snprintf(sources[3], sizeof sources[3], "/storage/emulated/0/Download/profile.dat");
+    snprintf(sources[4], sizeof sources[4], "/storage/emulated/0/profile.dat");
+    const char *src = NULL;
+    for (int i = 0; i < 5; i++)
+        if (file_nonempty(sources[i])) { src = sources[i]; break; }
+    if (!src) {
+        w64_log("[profile] no profile.dat found; to skip the profile-create dialog, "
+                "copy your PC profile.dat to %s/profile.dat (or Download/profile.dat) "
+                "and relaunch", savedir);
+        return;
+    }
+    for (int i = 0; i < 3; i++)
+        if (copy_file(src, targets[i]))
+            w64_log("[profile] seeded profile.dat from %s -> %s", src, targets[i]);
+    w64_log("[profile] profile.dat ready (%s), profile-create dialog should be skipped", src);
+}
+
 static void steam_save_path(const char *rel, char *out, size_t cap)
 {
     char dir[1100];
+    w64_seed_profile(); /* import user profile.dat before first save read */
     steam_save_dir(dir, sizeof dir);
     char clean[256];
     size_t j = 0;

@@ -765,7 +765,7 @@ static void mf_sr_ReadSample_(CPU *c)
      * (ring size 0x10 in modes 0/3) in state 4 before transitioning to state 5 (Ready) ->
      * state 7 (Playing) -> state 10/12 (Finished). Returning ENDOFSTREAM before [rbx+0x70]
      * reaches the prebuffer threshold stalls the movie thread in state 4 forever (the
-     * Gas Station -> RPD & Bonus Modes infinite loading hang).
+     * scene-transition infinite loading hang).
      * Deliver MF_SHIM_FRAMES (16) black NV12 + silent PCM frames (~0.53 s), then audio EOS
      * followed by video EOS so UpdateMovie drains cleanly and exits the transition movie. */
     mf_obj_t *o = (mf_obj_t *)AP(0);
@@ -954,7 +954,7 @@ static uint64_t engine_vram_budget_bytes(void)
     long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
     uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
     /* Keep <=8 GB Android devices (e.g. One UI / RADV phones reporting ~7.2 GB) safely below
-     * LMK kill thresholds when streaming RPD Main Hall (2 GiB VRAM budget), while 12-24 GB
+     * LMK kill thresholds when streaming large scenes (2 GiB VRAM budget), while 12-24 GB
      * devices get 50% of RAM up to 8 GiB. */
     uint64_t vram = (ram <= (9ull << 30)) ? (2ull << 30) : (ram / 2);
     if (vram < (2ull << 30)) vram = 2ull << 30;

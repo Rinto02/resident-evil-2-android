@@ -223,7 +223,7 @@ static void env_init(void)
     const char *defs[] = {
         "USERPROFILE=C:\\Users\\Player", "APPDATA=C:\\Users\\Player\\AppData\\Roaming",
         "LOCALAPPDATA=C:\\Users\\Player\\AppData\\Local", "TEMP=C:\\Temp", "TMP=C:\\Temp", "USERNAME=Player",
-        "COMPUTERNAME=PLUM", "OS=Windows_NT", "SystemRoot=C:\\Windows", "windir=C:\\Windows",
+        "COMPUTERNAME=SOTTR-PC", "OS=Windows_NT", "SystemRoot=C:\\Windows", "windir=C:\\Windows",
         "PROCESSOR_ARCHITECTURE=AMD64", "NUMBER_OF_PROCESSORS=8", "HOMEDRIVE=C:", "HOMEPATH=\\Users\\Player", NULL
     };
     for (int i = 0; defs[i]; i++) g_env[g_nenv++] = strdup(defs[i]);

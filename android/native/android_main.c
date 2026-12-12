@@ -654,7 +654,7 @@ static void seed_sottr_config(const char *userdir, int sw, int sh, int fps_cap, 
     int tex = 5, samp = 4, mesh = 2, aa = 3, shd = 3, ao = 2, flare = 0;
     int vol = 1, refl = 0, ssss = 0, dof = 1, lens = 2, cshd = 0, part = 0, fsr = 1;
     if (is_low) {
-        /* 0.25 GB textures on <=8 GB devices (avoids RPD LMK kills), 1 GB on >=12 GB + 2x AF + FSR. */
+        /* 0.25 GB textures on <=8 GB devices (avoids LMK kills), 1 GB on >=12 GB + 2x AF + FSR. */
         tex = low_ram ? 1 : 3; samp = 2; mesh = 1; aa = 1; shd = 1; ao = 0; flare = 1;
         vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
         fsr = (low_ram && sw >= 1920) ? 3 : 2;
@@ -814,7 +814,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                     "dxgi.maxDeviceMemory = 1536\n");
             } else if (low_ram0) {
                 /* <=8 GB devices (e.g. One UI + RADV): 32 MiB DXVK allocator slabs & 2048 MiB
-                 * DXGI VRAM cap reduce fragmentation spikes and prevent Android LMK kills in RPD. */
+                 * DXGI VRAM cap reduce fragmentation spikes and prevent Android LMK kills. */
                 fprintf(cf,
                     "dxvk.maxChunkSize = 32\n"
                     "dxgi.maxDeviceMemory = 2048\n");

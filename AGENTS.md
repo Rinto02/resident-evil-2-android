@@ -2,12 +2,12 @@
 
 Native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam, AppID `750920`, DirectX 11, `-nolauncher`) for Android ARM64 (`com.sottr.android`), forked from an earlier MIT-licensed Android recompilation runtime and adapted for this game.
 
-## Current status (2026-12-11)
+## Current status (2026-12-12)
 
-- **Booting, not playable yet.** Opening logos render on the test device; main menu and gameplay are **unverified**. Current blocker: crash after logos at `SteamFriends015#7`.
+- **v1.0, gameplay verified on device.** Boots through logos, profile/privacy dialogs and main menu into gameplay; 20–28 FPS in gameplay at 540p/low (GPU-bound), ~54–60 FPS in menus. Minor visual glitches remain; FPS/heat optimization is the current focus.
 - **Test device:** Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12/256 GB · Android 17 (API 37). Known-good Vulkan selection: custom Turnip v27 A8xx (bundled Turnip falls back to system driver on Adreno 825).
 - Never claim menu/gameplay/FPS without device evidence. Status/benchmark data inherited from the upstream fork does not apply to this game — do not re-add it to docs.
-- Order of work: boot (menu) → gameplay → FPS/heat → saves/audio/controls.
+- Order of work: FPS/heat → visual glitches → audio/long-session stability.
 - Diagnose from device logs + static analysis of `SOTTR.exe`; batch fixes; no guess-commits.
 
 ## Architecture

@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This repository contains clean-room runtime, launcher, build tooling, and JIT glue code licensed under the MIT License (see `LICENSE`). It was forked from an earlier MIT-licensed Android recompilation runtime and adapted for *Shadow of the Tomb Raider*. It contains **no** copyrighted game binaries or game assets.
+This repository contains clean-room runtime, launcher, build tooling, and JIT glue code licensed under the MIT License (see `LICENSE`). It was forked from the MIT-licensed `resident-evil-2-android` Android recompilation runtime (Copyright (c) 2026 resident-evil-2-android contributors) and adapted for *Shadow of the Tomb Raider*. It contains **no** copyrighted game binaries or game assets.
 
 Building the Android APK fetches and links the following open-source third-party projects:
 

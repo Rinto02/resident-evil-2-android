@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clean-room repository audit for resident-evil-2-android.
+"""Clean-room repository audit for shadow-of-the-tomb-raider-android.
 Verifies no copyrighted game files, lifted C code, binaries, APKs, keystores,
 private LAN IPs, or internal infrastructure names are tracked or staged in git."""
 import pathlib, re, subprocess, sys
@@ -15,7 +15,7 @@ SECRET_PATTERNS = [
     re.compile(r"\b192\.168\.\d+\.\d+\b"),
     re.compile(r"\b10\.\d+\.\d+\.\d+\b"),
     re.compile(r"\b172\.(1[6-9]|2\d|3[01])\.\d+\.\d+\b"),
-    re.compile(r"(?i)geekom|zwaetschgebox|plum-edge|unraid"),
+    re.compile(r"(?i)geekom|zwaetschgebox|unraid"),
     re.compile(r"BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY"),
 ]
 

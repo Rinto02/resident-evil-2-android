@@ -256,7 +256,7 @@ impl DiskCache {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 if let Some(s) = name.to_str() {
-                    if (s.starts_with("sottrjit-v") || s.starts_with("re2jit-v")) && s.ends_with(".bin") && !s.starts_with(&cur_prefix) {
+                    if s.starts_with("sottrjit-v") && s.ends_with(".bin") && !s.starts_with(&cur_prefix) {
                         let _ = fs::remove_file(entry.path());
                     }
                 }

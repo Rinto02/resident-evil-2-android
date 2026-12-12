@@ -52,7 +52,8 @@ public class Launcher extends Activity {
     static final String PREF_TOUCH = "touch_mode"; // auto | on | off
     static final String PREF_HUD = "hud_on";       // boolean, default on
 
-    private TextView status, helpView, readyPill;
+    private TextView status, helpView, readyPill, locationView;
+    private LinearLayout progressPanel;
     private Button[] catBtns;
     private View[] catPages;
     private int selectedCat = 1; // Manage Graphics shows first on open
@@ -358,8 +359,8 @@ public class Launcher extends Activity {
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("sottr-runtime.log", out));
-            if (hasLog) status.setText(getString(R.string.status_log_copied, Math.max(1, out.length() / 1024)));
-            else status.setText(R.string.status_log_empty);
+            if (hasLog) showStatus(getString(R.string.status_log_copied, Math.max(1, out.length() / 1024)));
+            else showStatus(R.string.status_log_empty);
         }
     }
 
@@ -419,7 +420,7 @@ public class Launcher extends Activity {
         try {
             startActivityForResult(i, EXPORT_LOG);
         } catch (Exception e) {
-            status.setText(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage())));
+            showStatus(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage())));
         }
     }
 
@@ -580,7 +581,8 @@ public class Launcher extends Activity {
         col.addView(sub);
 
         // Progress / status panel (top, under title) with Cancel while importing.
-        LinearLayout progressPanel = new LinearLayout(this);
+        progressPanel = new LinearLayout(this);
+        progressPanel.setVisibility(View.GONE); // only for import progress / transient messages
         progressPanel.setOrientation(LinearLayout.VERTICAL);
         progressPanel.setPadding(dp(12), dp(6), dp(12), dp(7));
         progressPanel.setBackground(rounded(Color.argb(185, 14, 16, 12), Color.argb(150, 232, 178, 84), 12));
@@ -705,7 +707,7 @@ public class Launcher extends Activity {
                 VulkanDriverManager.remove(this, cd.id);
                 p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").apply();
                 updateSettingButtons();
-                status.setText(R.string.drv_removed);
+                showStatus(R.string.drv_removed);
             }
         });
         touchBtn = featureButton(0, v -> {
@@ -725,11 +727,17 @@ public class Launcher extends Activity {
                 new File(u, "app_process64.dxvk-cache").delete();
                 new File(u, "vk_pipeline.cache").delete();
                 updateJitCacheButton();
-                status.setText(R.string.status_jit_cache_cleared);
+                showStatus(R.string.status_jit_cache_cleared);
             });
         }
         copyLogBtn = featureButton(R.string.btn_copy_log, v -> copyRuntimeLog());
         exportLogBtn = featureButton(R.string.btn_export_log, v -> exportRuntimeLog());
+
+        locationView = new TextView(this);
+        locationView.setTextColor(CREAM);
+        locationView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        locationView.setTypeface(Typeface.DEFAULT_BOLD);
+        locationView.setPadding(dp(2), dp(6), dp(2), dp(4));
 
         helpView = new TextView(this);
         helpView.setTextColor(CREAM_DIM);
@@ -740,6 +748,7 @@ public class Launcher extends Activity {
         pageGame.addView(sectionLabel(R.string.sec_game_data));
         addFeature(pageGame, importBtn);
         addFeature(pageGame, packBtn);
+        pageGame.addView(locationView); // game location lives here only
         pageGame.addView(helpView);
 
         LinearLayout pageGfx = categoryPage();
@@ -770,6 +779,12 @@ public class Launcher extends Activity {
         aboutView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         aboutView.setPadding(dp(2), dp(2), dp(2), dp(4));
         pageAbout.addView(aboutView);
+        addFeature(pageAbout, featureButton(R.string.btn_repo, v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://github.com/Rinto02/shadow-of-the-tomb-raider-android")));
+            } catch (Exception ignored) { }
+        }));
 
         catPages = new View[]{pageGame, pageGfx, pageTweaks, pageLogs, pageAbout};
         FrameLayout pageHost = new FrameLayout(this);
@@ -848,6 +863,21 @@ public class Launcher extends Activity {
         if (play != null && importer == null) refresh();
     }
 
+    /** Transient message in the panel under the title (import progress,
+     *  log/driver results). Game location is NOT shown there anymore;
+     *  it lives in Choose Game (locationView). Auto-hides when idle. */
+    private void showStatus(CharSequence msg) {
+        if (status == null) return;
+        status.setText(msg);
+        if (progressPanel != null) progressPanel.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hideStatus);
+        if (importer == null) ui.postDelayed(hideStatus, 4000);
+    }
+    private void showStatus(int res) { showStatus(getString(res)); }
+    private final Runnable hideStatus = () -> {
+        if (importer == null && progressPanel != null) progressPanel.setVisibility(View.GONE);
+    };
+
     private void refresh() {
         File target = bestImportDir(this);
         String targetKind = getString(isSdCard(this, target) ? R.string.status_source_sdcard : R.string.status_source_internal);
@@ -874,10 +904,11 @@ public class Launcher extends Activity {
             if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
             else if (obb != null && found.getAbsolutePath().startsWith(obb.getAbsolutePath())) src = getString(R.string.status_source_hub);
             else src = getString(R.string.status_source_internal);
-            status.setText(getString(R.string.status_data_found, src, found.getAbsolutePath()));
+            locationView.setText(getString(R.string.status_data_found, src, found.getAbsolutePath()));
         } else {
-            status.setText(R.string.status_no_data);
+            locationView.setText(R.string.status_no_data);
         }
+        if (importer == null && progressPanel != null) progressPanel.setVisibility(View.GONE);
     }
 
     private void setBusy(boolean busy) {
@@ -887,6 +918,7 @@ public class Launcher extends Activity {
         if (readyPill != null) readyPill.setText(ready ? R.string.ready_to_launch : R.string.not_ready);
         importBtn.setEnabled(!busy);
         packBtn.setEnabled(!busy);
+        if (progressPanel != null) progressPanel.setVisibility(busy ? View.VISIBLE : View.GONE);
         cancelBtn.setVisibility(busy ? View.VISIBLE : View.GONE);
         bar.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
@@ -897,7 +929,7 @@ public class Launcher extends Activity {
         importer = new GameImporter(this, dest, (file, done, total, bps) -> ui.post(() -> {
             bar.setProgress(total > 0 ? (int) (done * 1000 / total) : 0);
             String rate = bps > 0 ? String.format(Locale.ROOT, " (%.0f MB/s)", bps / 1e6) : "";
-            status.setText(getString(R.string.progress_extracting, file, done / 1e9, total / 1e9, rate));
+            showStatus(getString(R.string.progress_extracting, file, done / 1e9, total / 1e9, rate));
         }));
         final GameImporter imp = importer;
         final android.os.ParcelFileDescriptor pfd = packFd;
@@ -920,7 +952,7 @@ public class Launcher extends Activity {
                 refresh();
                 boolean ok = GameImporter.installed(gameDir(this));
                 play.setEnabled(ok);
-                status.setText(ok ? getString(R.string.status_ready_to_play, res.message) : res.message);
+                showStatus(ok ? getString(R.string.status_ready_to_play, res.message) : res.message);
             });
         }, "unpack").start();
     }
@@ -981,9 +1013,9 @@ public class Launcher extends Activity {
                         os.flush();
                     }
                     int kb = Math.max(1, (payload.length + 1023) / 1024);
-                    ui.post(() -> status.setText(getString(R.string.status_log_exported, kb)));
+                    ui.post(() -> showStatus(getString(R.string.status_log_exported, kb)));
                 } catch (Exception e) {
-                    ui.post(() -> status.setText(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage()))));
+                    ui.post(() -> showStatus(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage()))));
                 }
             }, "log-export").start();
             return;
@@ -997,10 +1029,10 @@ public class Launcher extends Activity {
                             .putString(VulkanDriverManager.PREF_DRIVER_MODE, "custom:" + drv.id).apply();
                     ui.post(() -> {
                         updateSettingButtons();
-                        status.setText(getString(R.string.drv_imported, drv.name));
+                        showStatus(getString(R.string.drv_imported, drv.name));
                     });
                 } catch (Exception e) {
-                    ui.post(() -> status.setText(getString(R.string.drv_import_failed, String.valueOf(e.getMessage()))));
+                    ui.post(() -> showStatus(getString(R.string.drv_import_failed, String.valueOf(e.getMessage()))));
                 }
             }, "drv-import").start();
             return;
@@ -1009,12 +1041,12 @@ public class Launcher extends Activity {
             Uri doc = data.getData();
             try {
                 packFd = getContentResolver().openFileDescriptor(doc, "r");
-                if (packFd == null) { status.setText(R.string.status_pack_unreadable); return; }
+                if (packFd == null) { showStatus(R.string.status_pack_unreadable); return; }
                 unpack(null, () -> {
                     try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), doc); } catch (Exception ignored) { }
                 });
             } catch (Exception e) {
-                status.setText(getString(R.string.status_pack_unreadable_err, String.valueOf(e.getMessage())));
+                showStatus(getString(R.string.status_pack_unreadable_err, String.valueOf(e.getMessage())));
             }
             return;
         }
@@ -1025,7 +1057,7 @@ public class Launcher extends Activity {
         importer = new GameImporter(this, dest, (file, done, total, bps) -> ui.post(() -> {
             bar.setProgress(total > 0 ? (int) (done * 1000 / total) : 0);
             String rate = bps > 0 ? String.format(Locale.ROOT, " (%.0f MB/s)", bps / 1e6) : "";
-            status.setText(getString(R.string.progress_copying, file, done / 1e9, total / 1e9, rate));
+            showStatus(getString(R.string.progress_copying, file, done / 1e9, total / 1e9, rate));
         }));
         new Thread(() -> {
             GameImporter.Result r = importer.importTree(tree);
@@ -1033,8 +1065,8 @@ public class Launcher extends Activity {
                 importer = null;
                 setBusy(false);
                 refresh();
-                if (!r.ok || !GameImporter.installed(gameDir(this))) status.setText(r.message);
-                else status.setText(getString(R.string.status_ready_to_play, r.message));
+                if (!r.ok || !GameImporter.installed(gameDir(this))) showStatus(r.message);
+                else showStatus(getString(R.string.status_ready_to_play, r.message));
             });
         }, "import").start();
     }

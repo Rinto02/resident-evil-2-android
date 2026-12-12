@@ -97,4 +97,5 @@
     <string name="ready_to_launch">✓ Startbereit</string>
     <string name="not_ready">Spieldaten noch nicht importiert</string>
     <string name="about_text">Shadow of the Tomb Raider für Android (v%1$s)\n\nNativer ARM64-Port: Der PC-Spielcode läuft über einen Clean-Room Lazy JIT, Direct3D 11 wird nach Vulkan übersetzt. Kein Emulator, kein Wine.\n\nDu brauchst deine eigene, legal erworbene PC-Version des Spiels (SOTTR.exe + .tiger-Archive, ca. 40 GB) — importiere sie unter Spiel wählen.\n\nWeitere Launcher-Funktionen folgen; neue Optionen erscheinen in diesen Kategorien.</string>
+    <string name="btn_repo">GitHub-Repository: github.com/Rinto02/shadow-of-the-tomb-raider-android</string>
 </resources>

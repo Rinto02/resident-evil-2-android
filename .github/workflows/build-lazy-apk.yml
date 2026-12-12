@@ -25,6 +25,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   build-lazy-apk:
@@ -47,19 +48,56 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
           df -h
 
-      # ---- Docker image with layer cache (apt, Rust, Android SDK/NDK) ----
+      # ---- Builder image from GHCR (built once, reused every run) ----
+      # Tagged by Dockerfile hash: the image is rebuilt+pushed ONLY when
+      # docker/Dockerfile changes; otherwise CI just pulls it (~1 min)
+      # instead of rebuilding apt/Rust/Android SDK layers every run.
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check builder image in GHCR
+        id: builder
+        env:
+          DF_HASH: ${{ hashFiles('docker/Dockerfile') }}
+        run: |
+          IMAGE="ghcr.io/rinto02/shadow-of-the-tomb-raider-android-builder"
+          TAG="df-${DF_HASH:0:16}"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Builder image $IMAGE:$TAG already in GHCR — reusing, no rebuild."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Builder image $IMAGE:$TAG not in GHCR (Dockerfile changed or first run) — building once."
+          fi
+
       - name: Set up Docker Buildx
+        if: steps.builder.outputs.exists != 'true'
         uses: docker/setup-buildx-action@v3
 
-      - name: Build Docker image (GHA layer cache)
+      - name: Build + push builder image to GHCR (Dockerfile changed only)
+        if: steps.builder.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
           context: docker
           file: docker/Dockerfile
-          tags: sottrrecomp-build:1
-          load: true
+          push: true
+          tags: |
+            ${{ steps.builder.outputs.image }}:${{ steps.builder.outputs.tag }}
+            ${{ steps.builder.outputs.image }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Pull builder image from GHCR
+        run: |
+          docker pull "${{ steps.builder.outputs.image }}:${{ steps.builder.outputs.tag }}"
+          docker tag "${{ steps.builder.outputs.image }}:${{ steps.builder.outputs.tag }}" sottrrecomp-build:1
+          docker images sottrrecomp-build:1
 
       # ---- Restore caches (latest matching prefix wins) ----
       - name: Restore third-party deps cache

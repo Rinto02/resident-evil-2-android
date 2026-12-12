@@ -1080,9 +1080,14 @@ static void setupdi_GetDeviceInstanceIdW_(CPU *c)
     kIdPadW[pi] = 0;
     const uint16_t *kId = pad ? kIdPadW : kIdDisp;
     uint32_t need = pad ? (uint32_t)(pi + 1) : (uint32_t)(sizeof(kIdDisp) / 2);
+    /* (hDevInfo, pDevInfoData, pInstanceId, instanceIdSize, pRequiredSize):
+     * size is arg 3, required-size pointer is arg 4. Swapping them wrote
+     * through the size value (0x800) -> crash addr=0x800 on device. */
+    w64_log("[setupdi] GetDeviceInstanceIdW set=%#llx pad=%d size=%u -> %s",
+            (unsigned long long)A(0), pad, AU(3), pad ? kIdPad : "PCI\\VEN_5143&DEV_44030000");
     if (A(0) != FAKE_DISPLAY_DEVINFO && A(0) != FAKE_XUSB_DEVINFO && A(0) != FAKE_ALL_DEVINFO) RET(0);
-    if (A(3)) wr32(A(3), need);
-    if (!A(2) || AU(4) < need) { w64_set_last_error(122); RET(0); }
+    if (w64_arg(c, 4) > 0x10000) wr32(w64_arg(c, 4), need);
+    if (!A(2) || AU(3) < need) { w64_set_last_error(122); RET(0); }
     memcpy(AP(2), kId, need * 2);
     RET(1);
 }
@@ -1224,8 +1229,8 @@ static void setupdi_GetDeviceInstanceIdA_(CPU *c)
                                                : "PCI\\VEN_5143&DEV_44030000&SUBSYS_00000000&REV_00";
     w64_log("[setupdi] GetDeviceInstanceIdA set=%#llx -> %s", (unsigned long long)A(0), kId);
     if (A(0) != FAKE_DISPLAY_DEVINFO && A(0) != FAKE_XUSB_DEVINFO && A(0) != FAKE_ALL_DEVINFO) RET(0);
-    if (A(3)) wr32(A(3), (uint32_t)strlen(kId) + 1);
-    if (!A(2) || AU(4) < strlen(kId) + 1) { w64_set_last_error(122); RET(0); }
+    if (w64_arg(c, 4) > 0x10000) wr32(w64_arg(c, 4), (uint32_t)strlen(kId) + 1);
+    if (!A(2) || AU(3) < strlen(kId) + 1) { w64_set_last_error(122); RET(0); }
     memcpy(AP(2), kId, strlen(kId) + 1);
     RET(1);
 }

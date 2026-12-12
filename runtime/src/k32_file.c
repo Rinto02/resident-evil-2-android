@@ -102,8 +102,9 @@ void w64_host_path(const char *win, char *out, size_t cap)
         } else if (ieq_prefix(norm, "C:\\Users\\Player\\Documents\\Shadow of the Tomb Raider")
                    && (norm[51] == 0 || norm[51] == '\\' || norm[51] == '/')
                    && getenv("W64_SAVEDIR") && *getenv("W64_SAVEDIR")) {
-            const char *save_dir = getenv("W64_SAVEDIR");
-            snprintf(tmp, sizeof tmp, "%s%s", save_dir, norm + 51);
+            /* Documents saves live in Android/media/<pkg>/saves (accessible,
+             * where bundled profile.dat is seeded on app open) */
+            snprintf(tmp, sizeof tmp, "%s%s", getenv("W64_SAVEDIR"), norm + 51);
         } else if (ieq_prefix(norm, VGAME) && (norm[7] == 0 || norm[7] == '\\' || norm[7] == '/')) {
             snprintf(tmp, sizeof tmp, "%s%s", w64_gamedir, norm + 7);
         } else if (norm[0] && norm[1] == ':') {

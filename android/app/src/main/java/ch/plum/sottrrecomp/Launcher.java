@@ -422,7 +422,7 @@ public class Launcher extends Activity {
         }
         for (File d : allImportDirs(this)) d.mkdirs();
         userDir(this).mkdirs();
-        saveDir(this);
+        SottrActivity.seedBundledProfile(this, userDir(this), saveDir(this)); // profile to Android/media saves on app open
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);

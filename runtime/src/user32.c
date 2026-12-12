@@ -1510,6 +1510,8 @@ static int profile_exists(void)
     if (dir && *dir) {
         snprintf(path, sizeof path, "%s/profile.dat", dir);
         if (!stat(path, &st)) return 1;
+        snprintf(path, sizeof path, "%s/76561197960265729/profile.dat", dir);
+        if (!stat(path, &st)) return 1;
         snprintf(path, sizeof path, "%s/steam_saves/profile.dat", dir);
         if (!stat(path, &st)) return 1;
     }

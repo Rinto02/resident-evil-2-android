@@ -20,6 +20,9 @@ import android.os.Looper;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -442,7 +445,7 @@ public class Launcher extends Activity {
         b.setTextColor(CREAM);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         b.setPadding(dp(14), dp(8), dp(14), dp(8));
-        b.setMinHeight(dp(50));
+        b.setMinHeight(dp(44));
         b.setBackground(rounded(Color.argb(165, 16, 18, 14), Color.argb(120, 232, 178, 84), 8));
         if (l != null) b.setOnClickListener(l);
         return b;
@@ -489,6 +492,32 @@ public class Launcher extends Activity {
         }
     }
 
+    private void applyImmersive() {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+        View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = decor.getWindowInsetsController();
+            if (c != null) {
+                c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                c.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyImmersive();
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (!isTaskRoot() && Intent.ACTION_MAIN.equals(getIntent().getAction())
@@ -496,6 +525,7 @@ public class Launcher extends Activity {
             finish();
             return;
         }
+        applyImmersive();
         for (File d : allImportDirs(this)) d.mkdirs();
         userDir(this).mkdirs();
 
@@ -515,14 +545,28 @@ public class Launcher extends Activity {
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(26), dp(16), dp(26), dp(16));
+        col.setPadding(dp(18), dp(10), dp(18), dp(10));
+        // Keep UI clear of status/nav bars and display cutout if they are shown.
+        col.setOnApplyWindowInsetsListener((v, insets) -> {
+            int l = dp(18), t = dp(10), r = dp(18), bt = dp(10);
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                l += bars.left; t += bars.top; r += bars.right; bt += bars.bottom;
+            } else {
+                l += insets.getSystemWindowInsetLeft(); t += insets.getSystemWindowInsetTop();
+                r += insets.getSystemWindowInsetRight(); bt += insets.getSystemWindowInsetBottom();
+            }
+            v.setPadding(l, t, r, bt);
+            return insets;
+        });
         root.addView(col, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         TextView title = new TextView(this);
         title.setText(R.string.app_name);
         title.setTextColor(GOLD);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 27);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setShadowLayer(dp(3), 0, dp(2), Color.argb(220, 0, 0, 0));
         col.addView(title);
@@ -530,22 +574,24 @@ public class Launcher extends Activity {
         TextView sub = new TextView(this);
         sub.setText(getString((!BuildConfig.LAZY_JIT || SottrActivity.hasBundledAot(this)) ? R.string.subtitle_aot : R.string.subtitle_lazy, BuildConfig.VERSION_NAME));
         sub.setTextColor(CREAM);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         sub.setShadowLayer(dp(2), 0, dp(1), Color.argb(220, 0, 0, 0));
-        sub.setPadding(0, 0, 0, dp(10));
+        sub.setPadding(0, 0, 0, dp(6));
         col.addView(sub);
 
         // Progress / status panel (top, under title) with Cancel while importing.
         LinearLayout progressPanel = new LinearLayout(this);
         progressPanel.setOrientation(LinearLayout.VERTICAL);
-        progressPanel.setPadding(dp(16), dp(10), dp(16), dp(12));
+        progressPanel.setPadding(dp(12), dp(6), dp(12), dp(7));
         progressPanel.setBackground(rounded(Color.argb(185, 14, 16, 12), Color.argb(150, 232, 178, 84), 12));
         LinearLayout statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
         status = new TextView(this);
         status.setTextColor(CREAM);
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        status.setMaxLines(2);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         statusRow.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         cancelBtn = new Button(this);
         cancelBtn.setText(R.string.btn_cancel);
@@ -568,8 +614,8 @@ public class Launcher extends Activity {
         progressPanel.addView(bar, barLp);
         LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ppLp.rightMargin = dp(330);
-        ppLp.bottomMargin = dp(12);
+        ppLp.rightMargin = dp(300);
+        ppLp.bottomMargin = dp(8);
         col.addView(progressPanel, ppLp);
 
         // Settings panel: left categories, features inside each category.
@@ -579,10 +625,10 @@ public class Launcher extends Activity {
         TextView panelHeader = new TextView(this);
         panelHeader.setText(R.string.settings_header);
         panelHeader.setTextColor(CREAM);
-        panelHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        panelHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         panelHeader.setTypeface(Typeface.DEFAULT_BOLD);
         panelHeader.setAllCaps(true);
-        panelHeader.setPadding(dp(16), dp(12), dp(16), dp(10));
+        panelHeader.setPadding(dp(14), dp(8), dp(14), dp(7));
         panel.addView(panelHeader);
         View headerLine = new View(this);
         headerLine.setBackgroundColor(Color.argb(110, 232, 178, 84));
@@ -593,7 +639,7 @@ public class Launcher extends Activity {
 
         LinearLayout catCol = new LinearLayout(this);
         catCol.setOrientation(LinearLayout.VERTICAL);
-        catCol.setPadding(dp(10), dp(10), dp(10), dp(10));
+        catCol.setPadding(dp(8), dp(8), dp(8), dp(8));
         int[] catLabels = {R.string.cat_choose_game, R.string.cat_graphics, R.string.cat_tweaks,
                 R.string.cat_logs, R.string.cat_about};
         catBtns = new Button[catLabels.length];
@@ -603,17 +649,21 @@ public class Launcher extends Activity {
             cb.setText(catLabels[i]);
             cb.setAllCaps(true);
             cb.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            cb.setPadding(dp(12), dp(6), dp(12), dp(6));
-            cb.setMinHeight(dp(46));
+            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            cb.setPadding(dp(10), dp(4), dp(10), dp(4));
+            cb.setMinHeight(dp(38));
             cb.setOnClickListener(v -> selectCategory(idx));
             catBtns[i] = cb;
             LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            cbLp.bottomMargin = dp(4);
+            cbLp.bottomMargin = dp(3);
             catCol.addView(cb, cbLp);
         }
-        panelBody.addView(catCol, new LinearLayout.LayoutParams(dp(205), ViewGroup.LayoutParams.MATCH_PARENT));
+        ScrollView catScroll = new ScrollView(this);
+        catScroll.setFillViewport(true);
+        catScroll.addView(catCol, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panelBody.addView(catScroll, new LinearLayout.LayoutParams(dp(190), ViewGroup.LayoutParams.MATCH_PARENT));
         View divider = new View(this);
         divider.setBackgroundColor(Color.argb(80, 232, 178, 84));
         panelBody.addView(divider, new LinearLayout.LayoutParams(Math.max(1, dp(1)), ViewGroup.LayoutParams.MATCH_PARENT));
@@ -740,36 +790,32 @@ public class Launcher extends Activity {
 
         LinearLayout mainRow = new LinearLayout(this);
         mainRow.setOrientation(LinearLayout.HORIZONTAL);
-        mainRow.addView(panel, new LinearLayout.LayoutParams(dp(640), ViewGroup.LayoutParams.MATCH_PARENT));
+        mainRow.addView(panel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        View mainSpacer = new View(this);
+        mainRow.addView(mainSpacer, new LinearLayout.LayoutParams(dp(178), 1));
         col.addView(mainRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Bottom-right: ready pill + big gold PLAY.
-        LinearLayout bottomRow = new LinearLayout(this);
-        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
-        bottomRow.setGravity(Gravity.BOTTOM);
-        bottomRow.setPadding(0, dp(10), 0, 0);
-        View bottomSpacer = new View(this);
-        bottomRow.addView(bottomSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        // Bottom-right overlay: ready pill + smaller gold PLAY (panel keeps full height).
         LinearLayout playCol = new LinearLayout(this);
         playCol.setOrientation(LinearLayout.VERTICAL);
         playCol.setGravity(Gravity.END);
         readyPill = new TextView(this);
         readyPill.setText(R.string.not_ready);
         readyPill.setTextColor(CREAM);
-        readyPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        readyPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         readyPill.setAllCaps(true);
         readyPill.setPadding(dp(14), dp(5), dp(14), dp(5));
         readyPill.setBackground(rounded(Color.argb(170, 14, 16, 12), Color.argb(150, 232, 178, 84), 20));
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillLp.bottomMargin = dp(8);
+        pillLp.bottomMargin = dp(6);
         playCol.addView(readyPill, pillLp);
         play = new Button(this);
         play.setText(getString(R.string.btn_play) + "  ▶");
         play.setAllCaps(true);
         play.setTextColor(Color.rgb(58, 36, 8));
-        play.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        play.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         play.setTypeface(Typeface.DEFAULT_BOLD);
         GradientDrawable playGrad = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{Color.rgb(255, 214, 120), Color.rgb(232, 164, 60), Color.rgb(196, 122, 32)});
@@ -777,9 +823,13 @@ public class Launcher extends Activity {
         playGrad.setStroke(Math.max(1, dp(2)), Color.rgb(255, 226, 150));
         play.setBackground(playGrad);
         play.setOnClickListener(v -> startGame());
-        playCol.addView(play, new LinearLayout.LayoutParams(dp(250), dp(64)));
-        bottomRow.addView(playCol);
-        col.addView(bottomRow);
+        playCol.addView(play, new LinearLayout.LayoutParams(dp(160), dp(48)));
+        FrameLayout.LayoutParams playLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        playLp.gravity = Gravity.BOTTOM | Gravity.END;
+        playLp.rightMargin = dp(18);
+        playLp.bottomMargin = dp(14);
+        root.addView(playCol, playLp);
 
         selectCategory(0);
         updateSettingButtons();

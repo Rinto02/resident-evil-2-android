@@ -55,11 +55,12 @@ public class Launcher extends Activity {
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
 
-    private TextView status, helpView, readyPill, locationView;
+    private TextView status, helpView, readyPill, locationView, topInfoChip, batteryChip;
+    private LinearLayout contentPanel;
     private LinearLayout progressPanel;
     private Button[] catBtns;
     private View[] catPages;
-    private int selectedCat = 1; // Manage Graphics shows first on open
+    private int selectedCat = 0;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
     private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
@@ -240,6 +241,7 @@ public class Launcher extends Activity {
         if (padPopupBtn != null) padPopupBtn.setText(getString(R.string.setting_pad_popup,
                 getString(p.getBoolean(PREF_PAD_POPUP, true) ? R.string.hud_on : R.string.hud_off)));
         updateGamepadButton();
+        updateTopChips();
 
         drvBtn.setText(getString(R.string.setting_driver, driverLabel(p)));
         VulkanDriverManager.CustomDriver selCustom = VulkanDriverManager.findSelected(this, p);
@@ -507,18 +509,54 @@ public class Launcher extends Activity {
     }
 
     private void selectCategory(int idx) {
+        if (idx == 2) { finish(); return; } // Exit
+        boolean reopen = contentPanel != null && contentPanel.getVisibility() == View.VISIBLE && selectedCat == idx;
         selectedCat = idx;
+        if (contentPanel != null) contentPanel.setVisibility(reopen ? View.GONE : View.VISIBLE);
         if (catBtns == null) return;
         for (int i = 0; i < catBtns.length; i++) {
-            boolean sel = i == idx;
-            catBtns[i].setTextColor(sel ? GOLD : CREAM);
+            boolean sel = i == idx && !reopen;
+            catBtns[i].setTextColor(sel ? Color.WHITE : CREAM);
             catBtns[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             catBtns[i].setBackground(sel
-                    ? rounded(Color.argb(90, 120, 84, 30), Color.argb(200, 232, 178, 84), 8)
-                    : rounded(Color.TRANSPARENT, 0, 8));
-            if (catPages != null && catPages[i] != null) {
-                catPages[i].setVisibility(sel ? View.VISIBLE : View.GONE);
+                    ? rounded(Color.argb(105, 70, 52, 24), Color.argb(235, 232, 178, 84), 9)
+                    : rounded(Color.argb(150, 18, 24, 30), Color.argb(105, 200, 205, 210), 9));
+        }
+        if (catPages != null) {
+            for (int i = 0; i < catPages.length; i++) {
+                if (catPages[i] != null) catPages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
             }
+        }
+    }
+
+    private TextView chip(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(CREAM);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(12), dp(6), dp(12), dp(6));
+        t.setBackground(rounded(Color.argb(165, 14, 18, 22), Color.argb(120, 210, 215, 220), 8));
+        return t;
+    }
+
+    private void updateTopChips() {
+        if (topInfoChip != null) {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String res = p.getString(PREF_RES, defaultRes());
+            String resLabel = "native".equals(res) ? getString(R.string.res_native) : res + "p";
+            topInfoChip.setText(getString(R.string.top_vulkan_chip, resLabel, p.getInt(PREF_FPS, defaultFps())));
+        }
+        if (batteryChip != null) {
+            try {
+                Intent bi = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                int level = bi != null ? bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) : -1;
+                int scale = bi != null ? bi.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) : 100;
+                int temp = bi != null ? bi.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) : 0;
+                int pct = level >= 0 && scale > 0 ? Math.round(level * 100f / scale) : 0;
+                batteryChip.setText(getString(R.string.top_battery_chip, pct, Math.round(temp / 10f)));
+            } catch (Exception ignored) { }
         }
     }
 
@@ -561,7 +599,7 @@ public class Launcher extends Activity {
         for (File d : allImportDirs(this)) d.mkdirs();
         userDir(this).mkdirs();
 
-        // Root: jungle-temple background art (Lara right) + dark gradient for text legibility.
+        // Root: eclipse / pyramids background (Lara right), exact design concept.
         FrameLayout root = new FrameLayout(this);
         ImageView bg = new ImageView(this);
         bg.setImageResource(R.drawable.launcher_bg);
@@ -570,53 +608,107 @@ public class Launcher extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         View shade = new View(this);
         GradientDrawable shadeGrad = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{Color.argb(205, 8, 10, 8), Color.argb(120, 8, 10, 8), Color.argb(25, 8, 10, 8)});
+                new int[]{Color.argb(175, 5, 8, 10), Color.argb(85, 5, 8, 10), Color.argb(0, 5, 8, 10)});
         shade.setBackground(shadeGrad);
         root.addView(shade, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(18), dp(10), dp(18), dp(10));
-        // Keep UI clear of status/nav bars and display cutout if they are shown.
-        col.setOnApplyWindowInsetsListener((v, insets) -> {
-            int l = dp(18), t = dp(10), r = dp(18), bt = dp(10);
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                l += bars.left; t += bars.top; r += bars.right; bt += bars.bottom;
-            } else {
-                l += insets.getSystemWindowInsetLeft(); t += insets.getSystemWindowInsetTop();
-                r += insets.getSystemWindowInsetRight(); bt += insets.getSystemWindowInsetBottom();
-            }
-            v.setPadding(l, t, r, bt);
-            return insets;
-        });
-        root.addView(col, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Top bar: unofficial badge left; Vulkan/res/fps + battery + gear right.
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(14), dp(8), dp(14), dp(4));
+        LinearLayout badge = new LinearLayout(this);
+        badge.setOrientation(LinearLayout.VERTICAL);
+        badge.setPadding(dp(12), dp(5), dp(12), dp(5));
+        badge.setBackground(rounded(Color.argb(165, 14, 18, 22), Color.argb(120, 210, 215, 220), 8));
+        TextView badgeTitle = new TextView(this);
+        badgeTitle.setText(R.string.unofficial_port);
+        badgeTitle.setTextColor(Color.WHITE);
+        badgeTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        badgeTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.addView(badgeTitle);
+        TextView badgeSub = new TextView(this);
+        badgeSub.setText(getString(R.string.unofficial_port_sub, BuildConfig.VERSION_NAME));
+        badgeSub.setTextColor(Color.rgb(120, 220, 140));
+        badgeSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        badge.addView(badgeSub);
+        topBar.addView(badge);
+        View topSpacer = new View(this);
+        topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        topInfoChip = chip("");
+        topBar.addView(topInfoChip);
+        batteryChip = chip("");
+        LinearLayout.LayoutParams batLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        batLp.leftMargin = dp(8);
+        topBar.addView(batteryChip, batLp);
+        Button gearBtn = new Button(this);
+        gearBtn.setText("⚙");
+        gearBtn.setTextColor(CREAM);
+        gearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        gearBtn.setPadding(0, 0, 0, 0);
+        gearBtn.setBackground(rounded(Color.argb(165, 14, 18, 22), Color.argb(120, 210, 215, 220), 8));
+        gearBtn.setOnClickListener(v -> selectCategory(1));
+        LinearLayout.LayoutParams gearLp = new LinearLayout.LayoutParams(dp(40), dp(36));
+        gearLp.leftMargin = dp(8);
+        topBar.addView(gearBtn, gearLp);
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topLp.gravity = Gravity.TOP;
+        root.addView(topBar, topLp);
 
+        // Left menu column: title + only 3 categories.
+        LinearLayout menuCol = new LinearLayout(this);
+        menuCol.setOrientation(LinearLayout.VERTICAL);
+        menuCol.setPadding(dp(28), dp(58), 0, dp(10));
+        TextView titleSmall = new TextView(this);
+        titleSmall.setText(R.string.title_shadow_of_the);
+        titleSmall.setTextColor(Color.rgb(214, 92, 62));
+        titleSmall.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        titleSmall.setTypeface(Typeface.DEFAULT_BOLD);
+        titleSmall.setLetterSpacing(0.42f);
+        titleSmall.setShadowLayer(dp(3), 0, dp(2), Color.argb(220, 0, 0, 0));
+        menuCol.addView(titleSmall);
         TextView title = new TextView(this);
-        title.setText(R.string.app_name);
-        title.setTextColor(GOLD);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 27);
+        title.setText(R.string.title_tomb_raider);
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 42);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setShadowLayer(dp(3), 0, dp(2), Color.argb(220, 0, 0, 0));
-        col.addView(title);
+        title.setShadowLayer(dp(4), 0, dp(2), Color.argb(230, 0, 0, 0));
+        title.setPadding(0, 0, 0, dp(14));
+        menuCol.addView(title);
 
-        TextView sub = new TextView(this);
-        sub.setText(getString((!BuildConfig.LAZY_JIT || SottrActivity.hasBundledAot(this)) ? R.string.subtitle_aot : R.string.subtitle_lazy, BuildConfig.VERSION_NAME));
-        sub.setTextColor(CREAM);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        sub.setShadowLayer(dp(2), 0, dp(1), Color.argb(220, 0, 0, 0));
-        sub.setPadding(0, 0, 0, dp(6));
-        col.addView(sub);
+        int[] catLabels = {R.string.cat_choose_game, R.string.cat_graphics_controls, R.string.cat_exit};
+        catBtns = new Button[catLabels.length];
+        for (int i = 0; i < catLabels.length; i++) {
+            final int idx = i;
+            Button cb = new Button(this);
+            cb.setText(catLabels[i]);
+            cb.setAllCaps(true);
+            cb.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            cb.setTextColor(CREAM);
+            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            cb.setPadding(dp(16), dp(6), dp(16), dp(6));
+            cb.setMinHeight(dp(46));
+            cb.setBackground(rounded(Color.argb(150, 18, 24, 30), Color.argb(105, 200, 205, 210), 9));
+            cb.setOnClickListener(v -> selectCategory(idx));
+            catBtns[i] = cb;
+            LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(dp(320), dp(48));
+            cbLp.bottomMargin = dp(9);
+            menuCol.addView(cb, cbLp);
+        }
+        FrameLayout.LayoutParams menuLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        menuLp.gravity = Gravity.START | Gravity.TOP;
+        root.addView(menuCol, menuLp);
 
-        // Progress / status panel (top, under title) with Cancel while importing.
+        // Progress / status panel (import progress, transient messages).
         progressPanel = new LinearLayout(this);
-        progressPanel.setVisibility(View.GONE); // only for import progress / transient messages
+        progressPanel.setVisibility(View.GONE);
         progressPanel.setOrientation(LinearLayout.VERTICAL);
         progressPanel.setPadding(dp(12), dp(6), dp(12), dp(7));
-        progressPanel.setBackground(rounded(Color.argb(185, 14, 16, 12), Color.argb(150, 232, 178, 84), 12));
+        progressPanel.setBackground(rounded(Color.argb(205, 14, 16, 12), Color.argb(180, 232, 178, 84), 12));
         LinearLayout statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -645,63 +737,13 @@ public class Launcher extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
         barLp.topMargin = dp(8);
         progressPanel.addView(bar, barLp);
-        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ppLp.rightMargin = dp(300);
-        ppLp.bottomMargin = dp(8);
-        col.addView(progressPanel, ppLp);
+        FrameLayout.LayoutParams ppLp = new FrameLayout.LayoutParams(dp(520), ViewGroup.LayoutParams.WRAP_CONTENT);
+        ppLp.gravity = Gravity.TOP | Gravity.START;
+        ppLp.leftMargin = dp(28);
+        ppLp.topMargin = dp(300);
+        root.addView(progressPanel, ppLp);
 
-        // Settings panel: left categories, features inside each category.
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(rounded(Color.argb(195, 12, 14, 11), Color.argb(170, 232, 178, 84), 14));
-        TextView panelHeader = new TextView(this);
-        panelHeader.setText(R.string.settings_header);
-        panelHeader.setTextColor(CREAM);
-        panelHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        panelHeader.setTypeface(Typeface.DEFAULT_BOLD);
-        panelHeader.setAllCaps(true);
-        panelHeader.setPadding(dp(14), dp(8), dp(14), dp(7));
-        panel.addView(panelHeader);
-        View headerLine = new View(this);
-        headerLine.setBackgroundColor(Color.argb(110, 232, 178, 84));
-        panel.addView(headerLine, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-
-        LinearLayout panelBody = new LinearLayout(this);
-        panelBody.setOrientation(LinearLayout.HORIZONTAL);
-
-        LinearLayout catCol = new LinearLayout(this);
-        catCol.setOrientation(LinearLayout.VERTICAL);
-        catCol.setPadding(dp(8), dp(8), dp(8), dp(8));
-        int[] catLabels = {R.string.cat_choose_game, R.string.cat_graphics, R.string.cat_tweaks,
-                R.string.cat_logs, R.string.cat_about};
-        catBtns = new Button[catLabels.length];
-        for (int i = 0; i < catLabels.length; i++) {
-            final int idx = i;
-            Button cb = new Button(this);
-            cb.setText(catLabels[i]);
-            cb.setAllCaps(true);
-            cb.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            cb.setPadding(dp(10), dp(4), dp(10), dp(4));
-            cb.setMinHeight(dp(38));
-            cb.setOnClickListener(v -> selectCategory(idx));
-            catBtns[i] = cb;
-            LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            cbLp.bottomMargin = dp(3);
-            catCol.addView(cb, cbLp);
-        }
-        ScrollView catScroll = new ScrollView(this);
-        catScroll.setFillViewport(true);
-        catScroll.addView(catCol, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        panelBody.addView(catScroll, new LinearLayout.LayoutParams(dp(190), ViewGroup.LayoutParams.MATCH_PARENT));
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.argb(80, 232, 178, 84));
-        panelBody.addView(divider, new LinearLayout.LayoutParams(Math.max(1, dp(1)), ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // Feature buttons (same actions/prefs as before, grouped by category).
+        // Feature buttons (same actions/prefs, grouped into the 2 content categories).
         importBtn = featureButton(R.string.btn_import_folder, v -> pickFolder());
         packBtn = featureButton(R.string.btn_import_pack, v -> pickPack());
         presetBtn = featureButton(0, v -> {
@@ -748,7 +790,6 @@ public class Launcher extends Activity {
             p.edit().putString(PREF_TOUCH, next).apply();
             updateSettingButtons();
         });
-        // Gamepad management: tap refreshes and reports the connected pad(s).
         gamepadBtn = featureButton(0, v -> {
             updateGamepadButton();
             List<InputDevice> pads = PadView.realGamepads();
@@ -807,54 +848,55 @@ public class Launcher extends Activity {
         helpView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         helpView.setPadding(dp(2), dp(6), dp(2), dp(4));
 
+        // Choose Game: game choosing / import only.
         LinearLayout pageGame = categoryPage();
         pageGame.addView(sectionLabel(R.string.sec_game_data));
         addFeature(pageGame, importBtn);
         addFeature(pageGame, packBtn);
-        pageGame.addView(locationView); // game location lives here only
+        pageGame.addView(locationView);
         pageGame.addView(helpView);
 
+        // Graphics & Controls: everything else.
         LinearLayout pageGfx = categoryPage();
         pageGfx.addView(sectionLabel(R.string.sec_graphics));
         addFeature(pageGfx, presetBtn);
         addFeature(pageGfx, resBtn);
         addFeature(pageGfx, fpsBtn);
         addFeature(pageGfx, hudBtn);
-
-        LinearLayout pageTweaks = categoryPage();
-        pageTweaks.addView(sectionLabel(R.string.sec_engine));
-        addFeature(pageTweaks, drvBtn);
-        addFeature(pageTweaks, importDrvBtn);
-        addFeature(pageTweaks, removeDrvBtn);
-        pageTweaks.addView(sectionLabel(R.string.sec_gamepad));
-        addFeature(pageTweaks, gamepadBtn);
-        addFeature(pageTweaks, touchBtn);
-        addFeature(pageTweaks, padCustomizeBtn);
-        addFeature(pageTweaks, padPopupBtn);
-        addFeature(pageTweaks, resetPadBtn);
-        if (clearJitBtn != null) addFeature(pageTweaks, clearJitBtn);
-
-        LinearLayout pageLogs = categoryPage();
-        pageLogs.addView(sectionLabel(R.string.sec_logs));
-        addFeature(pageLogs, copyLogBtn);
-        addFeature(pageLogs, exportLogBtn);
-
-        LinearLayout pageAbout = categoryPage();
-        pageAbout.addView(sectionLabel(R.string.sec_about));
+        pageGfx.addView(sectionLabel(R.string.sec_engine));
+        addFeature(pageGfx, drvBtn);
+        addFeature(pageGfx, importDrvBtn);
+        addFeature(pageGfx, removeDrvBtn);
+        pageGfx.addView(sectionLabel(R.string.sec_gamepad));
+        addFeature(pageGfx, gamepadBtn);
+        addFeature(pageGfx, touchBtn);
+        addFeature(pageGfx, padCustomizeBtn);
+        addFeature(pageGfx, padPopupBtn);
+        addFeature(pageGfx, resetPadBtn);
+        if (clearJitBtn != null) addFeature(pageGfx, clearJitBtn);
+        pageGfx.addView(sectionLabel(R.string.sec_logs));
+        addFeature(pageGfx, copyLogBtn);
+        addFeature(pageGfx, exportLogBtn);
+        pageGfx.addView(sectionLabel(R.string.sec_about));
         TextView aboutView = new TextView(this);
         aboutView.setText(getString(R.string.about_text, BuildConfig.VERSION_NAME));
         aboutView.setTextColor(CREAM_DIM);
         aboutView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         aboutView.setPadding(dp(2), dp(2), dp(2), dp(4));
-        pageAbout.addView(aboutView);
-        addFeature(pageAbout, featureButton(R.string.btn_repo, v -> {
+        pageGfx.addView(aboutView);
+        addFeature(pageGfx, featureButton(R.string.btn_repo, v -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW,
                         Uri.parse("https://github.com/Rinto02/shadow-of-the-tomb-raider-android")));
             } catch (Exception ignored) { }
         }));
 
-        catPages = new View[]{pageGame, pageGfx, pageTweaks, pageLogs, pageAbout};
+        // Content panel beside the menu (hidden until a category is tapped).
+        contentPanel = new LinearLayout(this);
+        contentPanel.setOrientation(LinearLayout.VERTICAL);
+        contentPanel.setVisibility(View.GONE);
+        contentPanel.setBackground(rounded(Color.argb(208, 10, 14, 18), Color.argb(190, 232, 178, 84), 14));
+        catPages = new View[]{pageGame, pageGfx};
         FrameLayout pageHost = new FrameLayout(this);
         for (View page : catPages) {
             ScrollView pageScroll = new ScrollView(this);
@@ -863,23 +905,19 @@ public class Launcher extends Activity {
             pageHost.addView(pageScroll, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
-        // selectCategory toggles the ScrollView wrappers, so track those instead.
         View[] wrappers = new View[catPages.length];
         for (int i = 0; i < wrappers.length; i++) wrappers[i] = pageHost.getChildAt(i);
         catPages = wrappers;
-        panelBody.addView(pageHost, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        panel.addView(panelBody, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        contentPanel.addView(pageHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(dp(440), ViewGroup.LayoutParams.MATCH_PARENT);
+        panelLp.gravity = Gravity.START | Gravity.TOP;
+        panelLp.leftMargin = dp(372);
+        panelLp.topMargin = dp(64);
+        panelLp.bottomMargin = dp(64);
+        root.addView(contentPanel, panelLp);
 
-        LinearLayout mainRow = new LinearLayout(this);
-        mainRow.setOrientation(LinearLayout.HORIZONTAL);
-        mainRow.addView(panel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        View mainSpacer = new View(this);
-        mainRow.addView(mainSpacer, new LinearLayout.LayoutParams(dp(178), 1));
-        col.addView(mainRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        // Bottom-right overlay: ready pill + smaller gold PLAY (panel keeps full height).
+        // Bottom-right: TAP TO START / LAUNCH GAME + build info box.
         LinearLayout playCol = new LinearLayout(this);
         playCol.setOrientation(LinearLayout.VERTICAL);
         playCol.setGravity(Gravity.END);
@@ -895,18 +933,25 @@ public class Launcher extends Activity {
         pillLp.bottomMargin = dp(6);
         playCol.addView(readyPill, pillLp);
         play = new Button(this);
-        play.setText(getString(R.string.btn_play) + "  ▶");
+        play.setText(R.string.tap_to_start);
         play.setAllCaps(true);
-        play.setTextColor(Color.rgb(58, 36, 8));
-        play.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        play.setTextColor(Color.WHITE);
+        play.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         play.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable playGrad = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Color.rgb(255, 214, 120), Color.rgb(232, 164, 60), Color.rgb(196, 122, 32)});
-        playGrad.setCornerRadius(dp(14));
-        playGrad.setStroke(Math.max(1, dp(2)), Color.rgb(255, 226, 150));
-        play.setBackground(playGrad);
+        play.setBackground(rounded(Color.argb(185, 24, 26, 24), Color.argb(235, 232, 178, 84), 12));
         play.setOnClickListener(v -> startGame());
-        playCol.addView(play, new LinearLayout.LayoutParams(dp(160), dp(48)));
+        playCol.addView(play, new LinearLayout.LayoutParams(dp(330), dp(52)));
+        TextView buildInfo = new TextView(this);
+        buildInfo.setText(getString(R.string.build_info, BuildConfig.VERSION_NAME));
+        buildInfo.setTextColor(CREAM_DIM);
+        buildInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        buildInfo.setGravity(Gravity.END);
+        buildInfo.setPadding(dp(12), dp(7), dp(12), dp(7));
+        buildInfo.setBackground(rounded(Color.argb(175, 12, 16, 20), Color.argb(100, 210, 215, 220), 10));
+        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        infoLp.topMargin = dp(8);
+        playCol.addView(buildInfo, infoLp);
         FrameLayout.LayoutParams playLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         playLp.gravity = Gravity.BOTTOM | Gravity.END;
@@ -914,7 +959,25 @@ public class Launcher extends Activity {
         playLp.bottomMargin = dp(14);
         root.addView(playCol, playLp);
 
-        selectCategory(1); // Manage Graphics first whenever the app opens
+        // Bottom-center hint.
+        TextView hint = new TextView(this);
+        hint.setText(R.string.touch_hint);
+        hint.setTextColor(CREAM_DIM);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(dp(22), dp(6), dp(22), dp(6));
+        hint.setBackground(rounded(Color.argb(150, 12, 16, 20), Color.argb(80, 210, 215, 220), 18));
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        hintLp.bottomMargin = dp(8);
+        root.addView(hint, hintLp);
+
+        // Highlight Choose Game like the design; panel opens on tap.
+        catBtns[0].setTextColor(Color.WHITE);
+        catBtns[0].setTypeface(Typeface.DEFAULT_BOLD);
+        catBtns[0].setBackground(rounded(Color.argb(105, 70, 52, 24), Color.argb(235, 232, 178, 84), 9));
+        updateTopChips();
         updateSettingButtons();
         updateJitCacheButton();
         setContentView(root);
@@ -972,6 +1035,7 @@ public class Launcher extends Activity {
         play.setEnabled(ok);
         play.setAlpha(ok ? 1f : 0.45f);
         if (readyPill != null) readyPill.setText(ok ? R.string.ready_to_launch : R.string.not_ready);
+        if (catBtns != null && catBtns.length > 0) catBtns[0].setText(ok ? R.string.cat_game_imported : R.string.cat_choose_game);
         if (ok) {
             String src;
             if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);

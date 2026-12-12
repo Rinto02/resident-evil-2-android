@@ -78,6 +78,7 @@ public class PadView extends View {
     private float dragStartX, dragStartY, snapStickX, snapStickY;
     private final float[] snapX = new float[16], snapY = new float[16];
     private boolean dpadNormalized;
+    private boolean dragActive; // only drag when touch started on an element
     private static boolean isDpad(int i) { return i >= 8 && i <= 11; }
     private final String touchMode;
     private float scale = 1f;
@@ -468,6 +469,11 @@ public class PadView extends View {
         if (e.getPointerCount() == 2) {
             float d = (float) Math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1));
             if (a == MotionEvent.ACTION_POINTER_DOWN) pinchDist = d;
+            else if (a == MotionEvent.ACTION_POINTER_UP) {
+                // Pinch ended: remaining finger must not resume the old
+                // drag snapshot (it would jump the selected element).
+                pinchDist = 0; dragActive = false;
+            }
             else if (a == MotionEvent.ACTION_MOVE && pinchDist > 0) {
                 adjustSelectedSize(d / pinchDist); pinchDist = d;
             }
@@ -476,6 +482,7 @@ public class PadView extends View {
         float x = e.getX(idx), y = e.getY(idx);
         if (a == MotionEvent.ACTION_DOWN) {
             int h = hit(x, y);
+            dragActive = (h >= 0 || h == -1);
             if (h == -3) return true;
             if (h >= 0) selected = h;
             else if (h == -1) selected = -1;
@@ -484,7 +491,9 @@ public class PadView extends View {
             snapStickX = stickCx; snapStickY = stickCy;
             for (int i = 0; i < btns.length; i++) { snapX[i] = btns[i].r.centerX(); snapY[i] = btns[i].r.centerY(); }
             invalidate();
-        } else if (a == MotionEvent.ACTION_MOVE) {
+        } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+            dragActive = false; pinchDist = 0;
+        } else if (a == MotionEvent.ACTION_MOVE && dragActive) {
             float dx = x - dragStartX, dy = y - dragStartY;
             if (selected < 0) {
                 // Joystick only: D-pad stays where it is.

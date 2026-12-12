@@ -115,4 +115,16 @@
     <string name="not_ready">Game data not imported yet</string>
     <string name="about_text">Shadow of the Tomb Raider for Android (v%1$s)\n\nNative ARM64 port: the PC game code runs through a clean-room Lazy JIT, Direct3D 11 is translated to Vulkan. No emulator, no Wine.\n\nYou need your own legally owned PC copy of the game (SOTTR.exe + .tiger archives, approx. 40 GB) — import it under Choose Game.\n\nMore launcher features are coming; new options will appear inside these categories.</string>
     <string name="btn_repo">GitHub repository: github.com/Rinto02/shadow-of-the-tomb-raider-android</string>
+    <string name="cat_graphics_controls">🖥  Graphics &amp; Controls</string>
+    <string name="cat_exit">⎋  Exit</string>
+    <string name="cat_game_imported">✓  Game Imported</string>
+    <string name="unofficial_port">UNOFFICIAL ANDROID PORT</string>
+    <string name="unofficial_port_sub">🤖 v%1$s (Vulkan)</string>
+    <string name="title_shadow_of_the">SHADOW OF THE</string>
+    <string name="title_tomb_raider">TOMB RAIDER</string>
+    <string name="tap_to_start">▶  Tap to Start / Launch Game  »</string>
+    <string name="build_info">Build: v%1$s-unofficial-release\nGraphics API: Vulkan · D3D11 via DXVK-Native\nCommunity Port · Not affiliated with Square Enix or Eidos-Montréal</string>
+    <string name="touch_hint">Touch screen or connect gamepad to play</string>
+    <string name="top_vulkan_chip">VULKAN 1.3 | %1$s | %2$d FPS CAP</string>
+    <string name="top_battery_chip">BATTERY: %1$d%% | %2$d°C</string>
 </resources>

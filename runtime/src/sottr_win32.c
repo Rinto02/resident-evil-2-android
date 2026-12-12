@@ -1261,15 +1261,28 @@ static void SHCreateDirectoryExW_(CPU *c) /* (hwnd, path, secAttr) -> Win32 erro
     char *u = w16_to_utf8(AW(1), -1);
     char p[1024];
     w64_host_path(u, p, sizeof p);
-    free(u);
+    static unsigned nlog;
+    int dolog = nlog < 60; /* diagnostics: the profile step retries this forever */
     struct stat st;
-    if (stat(p, &st) == 0) RET(S_ISDIR(st.st_mode) ? ERROR_ALREADY_EXISTS : ERROR_ACCESS_DENIED);
+    if (stat(p, &st) == 0) {
+        uint32_t r = S_ISDIR(st.st_mode) ? ERROR_ALREADY_EXISTS : ERROR_ACCESS_DENIED;
+        if (dolog) { nlog++; w64_log("[shdir] '%s' -> '%s' exists dir=%d -> %u", u, p, S_ISDIR(st.st_mode) ? 1 : 0, r); }
+        free(u);
+        RET(r);
+    }
     char t[1024];
     snprintf(t, sizeof t, "%s", p);
     for (char *q = t + 1; *q; q++)
         if (*q == '/') { *q = 0; mkdir(t, 0777); *q = '/'; }
-    if (mkdir(p, 0777)) RET(errno == EEXIST ? ERROR_ALREADY_EXISTS : ERROR_PATH_NOT_FOUND);
-    RET(0);                               /* ERROR_SUCCESS */
+    int rc = mkdir(p, 0777), en = errno;
+    uint32_t r = rc ? (en == EEXIST ? ERROR_ALREADY_EXISTS : ERROR_PATH_NOT_FOUND) : 0;
+    if (dolog || rc) {
+        if (dolog) nlog++;
+        if (rc) w64_log("[shdir] '%s' -> '%s' mkdir failed errno=%d (%s) -> %u", u, p, en, strerror(en), r);
+        else w64_log("[shdir] '%s' -> '%s' created", u, p);
+    }
+    free(u);
+    RET(r);                               /* 0 = ERROR_SUCCESS */
 }
 
 /* ================================================================== ole32 */

@@ -1455,6 +1455,16 @@ static void wistream_readsome_(CPU *c)
     if (self) wr64(self + 8, (uint64_t)n);
     RET((uint64_t)n);
 }
+/* Diagnostics: the profile step retries _Fiopen forever; log the first opens and every failure. */
+static void fiopen_log(const char *win, const char *host, const char *m, FILE *fp, int en)
+{
+    static unsigned n;
+    if (fp && n >= 60) return;
+    if (!fp && n >= 400) return;
+    n++;
+    if (fp) w64_log("[fiopen] '%s' -> '%s' mode=%s ok", win, host, m);
+    else w64_log("[fiopen] '%s' -> '%s' mode=%s FAILED errno=%d (%s)", win, host, m, en, strerror(en));
+}
 static void msvcp_fiopen_a_(CPU *c)
 {
     const char *p = AS(0);
@@ -1463,6 +1473,7 @@ static void msvcp_fiopen_a_(CPU *c)
     char host[1400];
     w64_host_path(p, host, sizeof host);
     FILE *fp = fopen(host, m);
+    fiopen_log(p ? p : "", host, m, fp, errno);
     RET((uint64_t)(uintptr_t)fp);
 }
 static void msvcp_fiopen_w_(CPU *c)
@@ -1472,8 +1483,9 @@ static void msvcp_fiopen_w_(CPU *c)
     int mode = AI(1);
     const char *m = (mode & 2) ? ((mode & 1) ? "r+b" : "wb") : "rb";
     w64_host_path(p ? p : "", host, sizeof host);
-    free(p);
     FILE *fp = fopen(host, m);
+    fiopen_log(p ? p : "", host, m, fp, errno);
+    free(p);
     RET((uint64_t)(uintptr_t)fp);
 }
 

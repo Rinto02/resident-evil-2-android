@@ -98,6 +98,24 @@ void w64_seed_profile(void)
              "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960265729/profile.dat",
              w64_userdir[0] ? w64_userdir : ".");
     snprintf(targets[6], sizeof targets[6], "%s/76561197960265729/profile.dat", savedir);
+    /* Let the game create its own profile: the bundled/seeded profile.dat is
+     * rejected by the game ("Failed to load profile"), so once per install remove the
+     * seeded copies and stop seeding. Pressing YES at the dialog then makes the game
+     * write a profile itself. Marker: <userdir>/.profile_fresh_v1 */
+    {
+        char marker[1400];
+        snprintf(marker, sizeof marker, "%s/.profile_fresh_v1", w64_userdir[0] ? w64_userdir : ".");
+        if (access(marker, F_OK) != 0) {
+            for (int i = 0; i < 7; i++)
+                if (access(targets[i], F_OK) == 0 && unlink(targets[i]) == 0)
+                    w64_log("[profile] removed seeded profile.dat %s", targets[i]);
+            FILE *m = fopen(marker, "wb"); if (m) fclose(m);
+        }
+        if (getenv("W64_SEED_PROFILE") == NULL) {
+            w64_log("[profile] seeding disabled: game will create its own profile (press YES)");
+            return;
+        }
+    }
     /* No early return when only some targets exist: a previous build
      * seeded the save dir but not the SteamID Documents folder the game
      * reads, and the dialog persisted. copy_file skips existing files. */

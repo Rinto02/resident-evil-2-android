@@ -1,6 +1,6 @@
 # Shadow of the Tomb Raider Android — Port Status & Verification Ledger
 
-Last updated: **2026-12-11**. This ledger records only what has been verified for **this game**. Earlier versions of this file contained status/benchmark data inherited from the upstream runtime this project was forked from (a different game); those claims did not apply here and have been removed.
+Last updated: **2026-12-12**. This ledger records only what has been verified for **this game**. Earlier versions of this file contained status/benchmark data inherited from the upstream runtime this project was forked from (a different game); those claims did not apply here and have been removed.
 
 ## Target
 
@@ -20,8 +20,8 @@ Last updated: **2026-12-11**. This ledger records only what has been verified fo
 
 - **CPU:** On-device x86-64 → ARM64 Cranelift Lazy JIT (`jit/`, `libsottrjit.a`, `sottrjit-v4`) with persistent disk code cache. Functions compile on demand as the game reaches them; the cache survives launches and in-place APK updates (stable signing).
 - **Graphics:** Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK is only the D3D11→Vulkan translation layer; game CPU code runs as native ARM64. No Wine/Box64/emulator.
-- **Audio:** WASAPI → SDL3 AAudio (init reached; quality unverified).
-- **Input:** XInput + Win32 raw input + touch overlay (`PadView.java`) — unverified in gameplay.
+- **Audio:** WASAPI → SDL3 AAudio (working in gameplay; quality still being tuned).
+- **Input:** XInput + Windows.Gaming.Input + Win32 raw input + customizable touch overlay (`PadView.java`), real gamepad with connected-name popup — verified in gameplay screenshots.
 - **Win64 runtime:** Clean-room implementations in `runtime/src/` adapted for this game (kernel32/user32/MSVCP/UCRT, offline-faked Steam with AppID `750920`, EOS offline/no-platform, Bink and other DLL stubs/semantics as needed).
 
 ## Verification Ledger
@@ -43,10 +43,10 @@ Last updated: **2026-12-11**. This ledger records only what has been verified fo
 | Shader / input-layout creation | PASS | 658 `D3DGetInputSignatureBlob` successes in logo-run log |
 | libuv init (ntdll symbols, Winsock, `SO_PROTOCOL_INFO`) | PASS | Boot proceeds past previous fatal sites |
 | **Opening logos rendered** (Square Enix / Eidos Montréal / Crystal Dynamics / Nixxes) | **PASS** | Device screenshot 2026-12-11 22:56 + log `sottr-log-20261211-225606` (v0.3.9, 540p/low, system Vulkan fallback) |
-| Main menu | **NOT VERIFIED** | Crash after logos: `SteamFriends015#7`, guest `0x140fd91c0+0x6c8` |
-| Gameplay | **NOT VERIFIED** | — |
-| FPS / thermals | **NOT VERIFIED** | No frame-rate measurement yet |
-| Saves, controls, audio quality | **NOT VERIFIED** | — |
+| Main menu | **PASS** | Device screenshot `docs/screenshots/02-main-menu-22fps.jpg` (2026-12-12) |
+| Gameplay | **PASS** | Device screenshots `docs/screenshots/05`–`11` (2026-12-12): climbing, axe climb, town |
+| FPS / thermals | **MEASURED** | HUD in screenshots: menu 22 FPS, cutscenes 24–26, gameplay 16–26 FPS; GPU 84–100% (GPU-bound), battery 34–42 °C; stutter/heat at 720p known, 540p/low recommended |
+| Saves, controls, audio quality | **PARTIAL** | Profile/saves pass, touch overlay + gamepad working in screenshots; audio quality/long-session stability still being tuned |
 
 ### Boot blockers fixed so far (2026-12-11, in order)
 
@@ -59,8 +59,14 @@ Last updated: **2026-12-11**. This ledger records only what has been verified fo
 7. Steam language NULL → `SteamUtils` slot 23 (`GetSteamUILanguage`) returned NULL into unchecked `strcmp`. Returns `"english"`; string functions made NULL-safe.
 8. Shader signature crash → `D3DGetInputSignatureBlob` was an `E_FAIL` stub and the game dereferenced the NULL blob. Real DXBC signature extraction + D3DCompiler batch (blob parts, strip, reflection).
 9. libuv fatal errors → missing ntdll entry points (`NtDeviceIoControlFile`, `NtQuery/SetInformationFile`, etc.), missing `INTERNET` permission failing socket creation (`WSAENETDOWN`), and `getsockopt(SO_PROTOCOL_INFO)` returning `WSAENOPROTOOPT`. All fixed.
-10. **Current:** crash after logos at `SteamFriends015#7` — fix in progress.
+10. SteamFriends/locale/profile/input blockers fixed in batch; **main menu + gameplay reached 2026-12-12 (v1.0)**.
 
 ### Order of work
 
-Boot first (menu), then gameplay, then FPS/heat, saves, audio, controls. No performance or playability claim is made until measured on device.
+FPS/heat optimization first, then visual glitches, audio/long-session stability. Performance claims only from device HUD/logs above.
+
+## Screenshot proof (2026-12-12)
+
+Test device: **Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37)**, v1.0 (`com.sottr.android`).
+
+Captures in [`docs/screenshots/`](../docs/screenshots/) (embedded in README.md): `01-launcher.jpg`, `02-main-menu-22fps.jpg`, `03-cutscene-24fps.jpg`, `04-cutscene-26fps.jpg`, `05-gameplay-24fps.jpg`, `06-gameplay-26fps.jpg`, `07-climb-22fps.jpg`, `08-axe-climb-22fps.jpg`, `09-rock-climb-18fps.jpg`, `10-town-16fps.jpg`, `11-town-26fps.jpg`. HUD shows live FPS/CPU/GPU/battery temperature in each shot.

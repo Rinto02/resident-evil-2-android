@@ -41,3 +41,7 @@ Building the Android APK fetches and links the following open-source third-party
 
 ## Game Trademarks & Copyright
 *Shadow of the Tomb Raider*, *Tomb Raider*, and *Lara Croft* are trademarks of Square Enix Limited. This is an independent, unofficial open-source compatibility project and is not affiliated with or endorsed by Square Enix, Eidos Montréal, Crystal Dynamics, or Nixxes. You must own a legal PC copy of the game to supply the game files.
+
+## Screenshots & Test Device
+
+The screenshots in `docs/screenshots/` are the project author's own device captures (2026-12-12) showing the port running on a **Redmi Turbo 4 Pro · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12/256 GB · Android 17**, included as proof of the port working. They depict the game for identification/documentation purposes only; no game assets are distributed in this repository.

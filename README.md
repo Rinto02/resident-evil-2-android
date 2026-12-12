@@ -24,6 +24,26 @@ A native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Ste
 - **Saves/profile:** profile creation passes; saves write to the Android/media save path
 - **Still being worked on:** FPS/heat optimization, remaining visual glitches, audio quality, long-session stability
 
+## Screenshots — proof on device (2026-12-12)
+
+**Test device: Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37).**
+
+Real captures from that device (v1.0, `com.sottr.android`). The HUD in each shot shows live FPS / CPU / GPU / battery temperature: main menu 22 FPS, cutscenes 24–26 FPS, gameplay/climbing 18–26 FPS (GPU 84–100%, GPU-bound, battery 34–42 °C), town vista 16 FPS. Stutter and heat at 720p are known issues being worked on; 540p/low is the recommended preset.
+
+| Launcher | Main menu (22 FPS) |
+|---|---|
+| ![Launcher](docs/screenshots/01-launcher.jpg) | ![Main menu](docs/screenshots/02-main-menu-22fps.jpg) |
+| Cutscene (24 FPS) | Cutscene (26 FPS) |
+| ![Cutscene](docs/screenshots/03-cutscene-24fps.jpg) | ![Cutscene](docs/screenshots/04-cutscene-26fps.jpg) |
+| Gameplay (24 FPS) | Gameplay (26 FPS) |
+| ![Gameplay](docs/screenshots/05-gameplay-24fps.jpg) | ![Gameplay](docs/screenshots/06-gameplay-26fps.jpg) |
+| Climb (22 FPS) | Axe climb (22 FPS) |
+| ![Climb](docs/screenshots/07-climb-22fps.jpg) | ![Axe climb](docs/screenshots/08-axe-climb-22fps.jpg) |
+| Rock climb (18 FPS) | Town vista (16 FPS) |
+| ![Rock climb](docs/screenshots/09-rock-climb-18fps.jpg) | ![Town](docs/screenshots/10-town-16fps.jpg) |
+| Town gameplay (26 FPS) | |
+| ![Town gameplay](docs/screenshots/11-town-26fps.jpg) | |
+
 ### Boot progress timeline (2026-12-11 → 2026-12-12)
 
 Each step was found from device logs + static analysis of `SOTTR.exe`, fixed, and re-tested on the device above:

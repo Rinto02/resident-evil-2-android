@@ -7,6 +7,7 @@ All entries below are for **Shadow of the Tomb Raider** on Android. (This projec
 - Package renamed `com.sottr.android` (namespace, applicationId, Java package, JNI symbols, data/media paths). Clean install required: Android treats it as a new app, so game data must be re-imported (or moved to `Android/data/com.sottr.android/` + `Android/media/com.sottr.android/`).
 - Launcher redesign (jungle-temple, categories, Manage Graphics opens first), GitHub repo link in About, game location shown in Choose Game only.
 - Gameplay verified on device at 20-28 FPS (540p/low, custom Turnip v27 A8xx) with touch gamepad overlay + HUD.
+- Device proof screenshots added to `docs/screenshots/` (11 captures, 2026-12-12) and embedded in README.md/README.de.md: **Redmi Turbo 4 Pro · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12/256 GB · Android 17** — launcher, main menu (22 FPS), cutscenes (24–26 FPS), gameplay/climbing (18–26 FPS, GPU 84–100%, battery 34–42 °C), town (16–26 FPS).
 
 ## Unreleased — Boot bring-up (2026-12-11)
 

@@ -10,18 +10,37 @@ Eine native Android-ARM64-Portierung von **Shadow of the Tomb Raider** (PC-Steam
 
 > **Rechtlicher Hinweis:** Es wird deine eigene, legal erworbene PC-Version von *Shadow of the Tomb Raider* benötigt. Die APK enthält ausschließlich Open-Source-Runtime-/JIT-Code und kompiliert Funktionen direkt auf dem Gerät aus deiner eigenen `SOTTR.exe` in einen persistenten lokalen Cache. Gestartet wird mit `-nolauncher`, DX11 ist per Config erzwungen.
 
-## Aktueller Status (11.12.2026) — BOOTET, NOCH NICHT SPIELBAR
+## Aktueller Status (12.12.2026) — v1.0, GAMEPLAY VERIFIZIERT
 
-**Das Spiel bootet und rendert seine Opening-Logos auf echter Hardware.** Menü und Gameplay sind **noch nicht verifiziert** — der aktuelle Build stürzt kurz nach dem Logo-Screen ab. Dies ist ein aktives Bring-up, keine fertige Portierung. Es gibt noch keine verifizierten FPS-Zahlen; Leistungsangaben aus der Upstream-Runtime, von der dieses Projekt geforkt wurde, gelten **nicht** für dieses Spiel und wurden aus dieser Doku entfernt.
+**Das Spiel ist auf echter Hardware spielbar (v1.0, `com.sottr.android`, verifiziert am 12.12.2026):** Logos, Profil-/Privacy-Dialoge, Hauptmenü und Gameplay laufen. Siehe Screenshots unten als Beleg.
 
-### Auf dem Gerät verifiziert (11.12.2026)
+### Auf dem Gerät verifiziert (12.12.2026)
 
 - **Gerät:** Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB Speicher · Android 17 (API 37)
-- **Build:** v0.3.9, Lazy JIT `sottrjit-v4`, 540p / Niedrig-Preset / 30-FPS-Cap, System-Vulkan-Treiber (gebündeltes Turnip fiel auf der Adreno 825 zurück; ein Custom-Turnip-v27-A8xx-Treiber ist die bekannte gute Auswahl auf diesem Gerät)
-- **Beleg:** Screenshot des Square-Enix- / Eidos-Montréal- / Crystal-Dynamics- / Nixxes-Logo-Screens, vom Spiel gerendert, plus Geräte-Log (`sottr-log-20261211-225606`)
-- **Bisher erreicht:** Spiel-Import (~37,8 GB), JIT-Cache auf 22.271 kompilierte Funktionen gewachsen (von ~88.490 in der `SOTTR.exe`; Funktionen kompilieren bei Bedarf und bleiben zwischen Starts erhalten), D3D11-Device via DXVK-Native, Fenster + Swapchain, erstes `Present`, Shader-/Input-Layout-Erstellung, Audio-Init, Opening-Logos
-- **Aktueller Blocker:** Absturz nach den Logos in einem SteamFriends-Aufruf (`SteamFriends015#7`, Guest `0x140fd91c0`) — Fix in Arbeit
-- **Noch nicht verifiziert:** Hauptmenü, Gameplay, FPS/Thermik, Spielstände, Steuerung, Audioqualität
+- **Build:** v1.0 (`com.sottr.android`), Lazy JIT, 540p/720p, Custom-Turnip-v27-A8xx-Vulkan-Treiber (bekannte gute Auswahl auf der Adreno 825; gebündeltes Turnip fällt auf den System-Treiber zurück)
+- **Beleg:** 11 Geräte-Screenshots unten (`docs/screenshots/`) mit Live-HUD (FPS/CPU/GPU/Akkutemperatur)
+- **Erreicht:** Logos, Profil-/Privacy-Dialoge, Hauptmenü (22 FPS), Cutscenes (24–26 FPS), Gameplay/Klettern (18–26 FPS, GPU 84–100 %, Akku 34–42 °C), Stadt (16–26 FPS)
+- **Offen:** FPS-/Hitze-Optimierung (GPU-gebunden, Ruckler/Hitze bei 720p bekannt; 540p/Niedrig empfohlen), restliche Grafik-Glitches, Audioqualität, Langzeit-Stabilität
+
+## Screenshots — Beleg auf dem Gerät (2026-12-12)
+
+**Test device: Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37).**
+
+Echte Aufnahmen von diesem Gerät (v1.0, `com.sottr.android`). Das HUD zeigt in jedem Bild live FPS / CPU / GPU / Akkutemperatur: Hauptmenü 22 FPS, Cutscenes 24–26 FPS, Gameplay/Klettern 18–26 FPS (GPU 84–100 %, GPU-gebunden, Akku 34–42 °C), Stadt-Panorama 16 FPS.
+
+| Launcher | Main menu (22 FPS) |
+|---|---|
+| ![Launcher](docs/screenshots/01-launcher.jpg) | ![Main menu](docs/screenshots/02-main-menu-22fps.jpg) |
+| Cutscene (24 FPS) | Cutscene (26 FPS) |
+| ![Cutscene](docs/screenshots/03-cutscene-24fps.jpg) | ![Cutscene](docs/screenshots/04-cutscene-26fps.jpg) |
+| Gameplay (24 FPS) | Gameplay (26 FPS) |
+| ![Gameplay](docs/screenshots/05-gameplay-24fps.jpg) | ![Gameplay](docs/screenshots/06-gameplay-26fps.jpg) |
+| Climb (22 FPS) | Axe climb (22 FPS) |
+| ![Climb](docs/screenshots/07-climb-22fps.jpg) | ![Axe climb](docs/screenshots/08-axe-climb-22fps.jpg) |
+| Rock climb (18 FPS) | Town vista (16 FPS) |
+| ![Rock climb](docs/screenshots/09-rock-climb-18fps.jpg) | ![Town](docs/screenshots/10-town-16fps.jpg) |
+| Town gameplay (26 FPS) | |
+| ![Town gameplay](docs/screenshots/11-town-26fps.jpg) | |
 
 ## Architektur
 

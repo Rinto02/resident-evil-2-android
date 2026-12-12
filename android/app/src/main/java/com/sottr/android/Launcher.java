@@ -959,19 +959,6 @@ public class Launcher extends Activity {
         playLp.bottomMargin = dp(14);
         root.addView(playCol, playLp);
 
-        // Bottom-center hint.
-        TextView hint = new TextView(this);
-        hint.setText(R.string.touch_hint);
-        hint.setTextColor(CREAM_DIM);
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        hint.setGravity(Gravity.CENTER);
-        hint.setPadding(dp(22), dp(6), dp(22), dp(6));
-        hint.setBackground(rounded(Color.argb(150, 12, 16, 20), Color.argb(80, 210, 215, 220), 18));
-        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hintLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        hintLp.bottomMargin = dp(8);
-        root.addView(hint, hintLp);
 
         // Highlight Choose Game like the design; panel opens on tap.
         catBtns[0].setTextColor(Color.WHITE);

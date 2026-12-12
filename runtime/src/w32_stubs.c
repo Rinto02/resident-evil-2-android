@@ -48,7 +48,9 @@ static void SHGetFolderPathW_(CPU *c)
                     csidl == 0x05 ? "C:\\Users\\Player\\Documents" :
                     csidl == 0x28 ? "C:\\Users\\Player" : "C:\\Users\\Player\\AppData\\Roaming";
     utf8_to_w16(p, (uint16_t *)AP(4), 260);
-    w64_log("[w32] SHGetFolderPathW(%#x) -> %s", csidl, p);
+    /* Game calls this per frame at the profile dialog; uncapped it flooded
+     * 20 MB of runtime.log and truncated the export, hiding input lines. */
+    { static unsigned nlog; if (nlog < 20 || nlog % 10000 == 0) w64_log("[w32] SHGetFolderPathW(%#x) -> %s (#%u)", csidl, p, nlog); nlog++; }
     RET(0);
 }
 static void ShellExecuteA_(CPU *c) { w64_log("[w32] ShellExecuteA %s %s (ignored)", A(1) ? AS(1) : "", A(2) ? AS(2) : ""); RET(42); }

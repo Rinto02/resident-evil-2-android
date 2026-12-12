@@ -466,13 +466,27 @@ static int q_matches_tid(const qmsg_t *q, uint32_t my_tid)
     if (q->target_tid) return q->target_tid == my_tid;
     return is_ui_thread(my_tid);
 }
+static int is_input_msg(uint32_t msg)
+{
+    return msg == 0x00FF /* WM_INPUT */ || (msg >= 0x0100 && msg <= 0x0109) /* key/char/syskey */
+        || (msg >= 0x0200 && msg <= 0x020E); /* mouse */
+}
+static unsigned g_enter_dispatched;
 static int q_take_locked(qmsg_t *m, uint32_t my_tid, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove)
 {
     for (int k = 0; k < g_qn; k++) {
         qmsg_t *q = &g_q[(g_qh + k) % Q_CAP];
         if (!q_matches_tid(q, my_tid)) continue;
-        if (hwnd == (uint64_t)-1) { if (q->hwnd != 0) continue; }
-        else if (hwnd && q->hwnd != hwnd) continue;
+        /* Input messages ignore the hwnd filter: host input is posted to the
+         * main window, but SOTTR's pump may filter on another window (or
+         * thread messages only); with strict filtering every key/auto-Enter
+         * pulse sat in the queue forever and the profile dialog never saw
+         * Enter (device log 2026-12-12: pulse 12, no dispatch). Dispatch
+         * still routes by MSG.hwnd to the main window's WndProc. */
+        if (!is_input_msg(q->msg)) {
+            if (hwnd == (uint64_t)-1) { if (q->hwnd != 0) continue; }
+            else if (hwnd && q->hwnd != hwnd) continue;
+        }
         if ((lo || hi) && (q->msg < lo || q->msg > hi)) continue;
         *m = *q;
         if (remove) {
@@ -507,6 +521,45 @@ static int q_take(qmsg_t *m, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove
     pthread_mutex_unlock(&g_qmu);
     return ok;
 }
+/* If key/raw-input messages sit in the queue >1.5 s, the game's pump is
+ * filtering or discarding them (msg-range filter, PM_NOREMOVE-only loop,
+ * ...). Deliver them directly to the WndProc from whichever guest thread
+ * next calls Peek/GetMessage, using that thread's CPU context, so input
+ * cannot starve at a dialog. Normal pumps take messages within a frame,
+ * so this only fires when delivery is already broken. */
+static void drain_stale_input(CPU *c)
+{
+    static __thread int in_drain;
+    if (in_drain) return;
+    for (;;) {
+        qmsg_t m; int found = 0;
+        pthread_mutex_lock(&g_qmu);
+        uint32_t now = now_ms();
+        for (int k = 0; k < g_qn; k++) {
+            qmsg_t *q = &g_q[(g_qh + k) % Q_CAP];
+            if (!is_input_msg(q->msg) || (int32_t)(now - q->time) < 1500) continue;
+            m = *q; found = 1;
+            for (int j = k; j > 0; j--) g_q[(g_qh + j) % Q_CAP] = g_q[(g_qh + j - 1) % Q_CAP];
+            g_qh = (g_qh + 1) % Q_CAP; g_qn--;
+            break;
+        }
+        pthread_mutex_unlock(&g_qmu);
+        if (!found) return;
+        w64_log("[u32-msg] stale-input direct dispatch hwnd=%#llx msg=%#x wp=%#llx tid=%#x",
+                (unsigned long long)m.hwnd, m.msg, (unsigned long long)m.wp, (uint32_t)w64_thread_id());
+        if (m.msg == 0x0100 && m.wp == 0x0D) g_enter_dispatched++;
+        in_drain = 1;
+        call_proc(c, wnd(m.hwnd), m.msg, m.wp, m.lp);
+        in_drain = 0;
+    }
+}
+static void log_pump_filter(const char *fn, uint64_t hwnd, uint32_t lo, uint32_t hi)
+{
+    static unsigned nlog;
+    if ((hwnd || lo || hi) && nlog++ < 50)
+        w64_log("[u32-msg] %s hwnd=%#llx range=%#x-%#x tid=%#x qn=%d", fn,
+                (unsigned long long)hwnd, lo, hi, (uint32_t)w64_thread_id(), g_qn);
+}
 /* MSG: hwnd 0, message 8, wParam 16, lParam 24, time 32, pt 36 */
 static void put_msg(uint64_t p, const qmsg_t *m)
 {
@@ -518,6 +571,8 @@ static void PeekMessageW_(CPU *c)
 {
     qmsg_t m;
     if (!A(0)) RET(0);
+    log_pump_filter("PeekMessage", A(1), AU(2), AU(3));
+    drain_stale_input(c);
     if (!q_take(&m, A(1), AU(2), AU(3), (int)(w64_arg(c, 4) & 1))) RET(0);
     put_msg(A(0), &m);
     RET(1);
@@ -528,7 +583,9 @@ static void GetMessageW_(CPU *c)
     uint32_t my_tid = (uint32_t)w64_thread_id();
     uint64_t hwnd = A(1);
     uint32_t lo = AU(2), hi = AU(3);
+    log_pump_filter("GetMessage", hwnd, lo, hi);
     for (;;) {
+        drain_stale_input(c);
         pump_ui_if_owner(my_tid);
         pthread_mutex_lock(&g_qmu);
         if (q_take_locked(&m, my_tid, hwnd, lo, hi, 1)) {
@@ -567,8 +624,11 @@ static void DispatchMessageW_(CPU *c)
     uint64_t hwnd = rd64(p), wp = rd64(p + 16), lp = rd64(p + 24);
     uint32_t msg = rd32(p + 8);
     { static unsigned nlog;
-      if ((msg == 0x00FF || (msg >= 0x0100 && msg <= 0x0102)) && nlog++ < 100)
-        w64_log("[u32-msg] dispatch hwnd=%#llx msg=%#x wp=%#llx tid=%#x", (unsigned long long)hwnd, msg, (unsigned long long)wp, (uint32_t)w64_thread_id()); }
+      int enter_esc = msg == 0x0100 && (wp == 0x0D || wp == 0x1B);
+      if (enter_esc && wp == 0x0D) g_enter_dispatched++;
+      if (enter_esc || ((msg == 0x00FF || (msg >= 0x0100 && msg <= 0x0102)) && nlog++ < 100))
+        w64_log("[u32-msg] dispatch hwnd=%#llx msg=%#x wp=%#llx tid=%#x proc=%#llx", (unsigned long long)hwnd, msg, (unsigned long long)wp, (uint32_t)w64_thread_id(),
+                (unsigned long long)(wnd(hwnd) ? wnd(hwnd)->wndproc : 0)); }
     if (msg == 0x0113 && lp) RET(w64_call(c, lp, 4, hwnd, (uint64_t)msg, wp, (uint64_t)now_ms()));   /* TIMERPROC */
     RET(call_proc(c, wnd(hwnd), msg, wp, lp));
 }
@@ -1462,9 +1522,9 @@ static void *auto_enter_thread(void *arg)
     if (profile_exists()) { w64_log("[input] auto-Enter: profile exists, skipped"); return NULL; }
     /* wait for first presents (logos) then pulse */
     for (int i = 0; i < 120 && hp_present_count() < 30; i++) usleep(500000);
-    for (int pulse = 0; pulse < 18; pulse++) {
+    for (int pulse = 0; pulse < 40; pulse++) {
         if (profile_exists()) { w64_log("[input] auto-Enter: profile created, stopping"); return NULL; }
-        w64_log("[input] auto-Enter pulse %d (profile dialog YES)", pulse);
+        w64_log("[input] auto-Enter pulse %d (profile dialog YES) qn=%d enter_dispatched=%u", pulse, g_qn, g_enter_dispatched);
         w64_user32_key(0x0D, 1);
         w64_xinput_set(0, 1, 0x1000 /* XINPUT_GAMEPAD_A */, 0, 0, 0, 0, 0, 0);
         usleep(300000);
@@ -1472,7 +1532,7 @@ static void *auto_enter_thread(void *arg)
         w64_xinput_set(0, 1, 0, 0, 0, 0, 0, 0, 0);
         usleep(3700000);
     }
-    w64_log("[input] auto-Enter: gave up after 18 pulses");
+    w64_log("[input] auto-Enter: gave up after 40 pulses enter_dispatched=%u", g_enter_dispatched);
     return NULL;
 }
 void w64_user32_auto_enter_start(void)

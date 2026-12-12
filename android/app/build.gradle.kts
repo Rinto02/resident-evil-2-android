@@ -1,12 +1,12 @@
 plugins { id("com.android.application") }
 
 android {
-    namespace = "ch.plum.sottrrecomp"
+    namespace = "com.sottr.android"
     compileSdk = 35
     ndkVersion = "27.3.13750724"
     buildToolsVersion = "35.0.0"
     defaultConfig {
-        applicationId = "ch.plum.sottrrecomp"
+        applicationId = "com.sottr.android"
         minSdk = 29
         targetSdk = 35
         // CI sets SOTTR_VERSION_CODE=1000+run_number so every build is a

@@ -7,7 +7,7 @@ Last updated: **2026-12-11**. This ledger records only what has been verified fo
 - **Game:** Shadow of the Tomb Raider (PC Steam, AppID `750920`, DirectX 11, launched with `-nolauncher`)
 - **Executable:** `SOTTR.exe`, ~38 MB, x86-64 PE32+, ~88,490 functions (`.pdata`), SSE2/XMM only (no AVX/YMM), ~1,005 imports across 38 DLLs
 - **Game data:** `.tiger` bigfile archives; full import ~37.8 GB
-- **Package:** `ch.plum.sottrrecomp`
+- **Package:** `com.sottr.android`
 
 ## Test Device
 

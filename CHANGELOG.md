@@ -2,12 +2,18 @@
 
 All entries below are for **Shadow of the Tomb Raider** on Android. (This project was forked from an earlier MIT-licensed Android recompilation runtime; that project's changelog and benchmarks described a different game, did not apply here, and have been removed.)
 
+## v1.0 (2026-12-12)
+
+- Package renamed `com.sottr.android` (namespace, applicationId, Java package, JNI symbols, data/media paths). Clean install required: Android treats it as a new app, so game data must be re-imported (or moved to `Android/data/com.sottr.android/` + `Android/media/com.sottr.android/`).
+- Launcher redesign (jungle-temple, categories, Manage Graphics opens first), GitHub repo link in About, game location shown in Choose Game only.
+- Gameplay verified on device at 20-28 FPS (540p/low, custom Turnip v27 A8xx) with touch gamepad overlay + HUD.
+
 ## Unreleased — Boot bring-up (2026-12-11)
 
 Device: Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12/256 GB · Android 17.
 
 - **Opening logos render on device** (Square Enix / Eidos Montréal / Crystal Dynamics / Nixxes), verified by screenshot + log `sottr-log-20261211-225606` (v0.3.9, 540p/low, system Vulkan fallback, JIT cache at 22,271 functions). Main menu and gameplay **not yet verified**; current crash after logos at `SteamFriends015#7`.
-- Project renamed end-to-end to Shadow of the Tomb Raider: repo `Rinto02/shadow-of-the-tomb-raider-android`, package/namespace `ch.plum.sottrrecomp`, `SottrActivity`, `sottrjit-v4`, `sottr_config.ini`, Lara Croft face launcher icon (adaptive + all densities).
+- Project renamed end-to-end to Shadow of the Tomb Raider: repo `Rinto02/shadow-of-the-tomb-raider-android`, package/namespace `com.sottr.android`, `SottrActivity`, `sottrjit-v4`, `sottr_config.ini`, Lara Croft face launcher icon (adaptive + all densities).
 - Stable APK signing from CI secrets + auto-incrementing `versionCode`: updates install in place, game data/JIT cache preserved (no 37 GB re-copy).
 - SOTTR adaptation: Steam AppID `750920`, `-nolauncher`, DX11 config seeding, EOS offline, ~345 missing imports implemented/stubbed with real semantics where boot requires (CRT, KERNEL32/USER32, MSVCP `_Mtx`/`_Cnd`/`_Thrd`, streams/locale).
 - Boot fixes, in order: real VERSION info; PEB LoaderLock critical sections; MSVCP stream `setstate`/`clear`/`_Ipfx`/`sgetc` semantics (bigfile scan hang); batch Win32 (IOCP, threadpool waits, PulseEvent, overlapped results, LoadLibrary coverage, Steam/EOS offline callbacks, registry, window/message handling); `_Threadpool_chore` scheduling; SetupDi PCI display enumeration (`SPDRP_CLASS=Display`, exact HardwareID) + hex stream formatting (`setw`/`uppercase`) fixing "No display adapter installed"; in-game NxApp launcher `GetObjectW` + auto-Enter Play; `SteamUtils` language slot + NULL-safe string functions; real `D3DGetInputSignatureBlob` + D3DCompiler batch (blob parts, strip, reflection); libuv ntdll batch, `INTERNET` permission + Winsock batch (`WSAIoctl` extensions, `WSARecv`/`WSASend`, `WSAEventSelect`), `SO_PROTOCOL_INFO` getsockopt.

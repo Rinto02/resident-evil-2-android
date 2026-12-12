@@ -1,4 +1,4 @@
-package ch.plum.sottrrecomp;
+package com.sottr.android;
 
 import android.content.ContentResolver;
 import android.content.Context;

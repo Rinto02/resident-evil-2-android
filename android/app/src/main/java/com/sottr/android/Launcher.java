@@ -1,4 +1,4 @@
-package ch.plum.sottrrecomp;
+package com.sottr.android;
 
 import android.app.Activity;
 import android.content.ClipData;
@@ -886,7 +886,7 @@ public class Launcher extends Activity {
                 targetKind,
                 GameImporter.freeBytes(target) / 1e9,
                 target.getAbsolutePath(),
-                obb != null ? obb.getAbsolutePath() : "Android/obb/ch.plum.sottrrecomp",
+                obb != null ? obb.getAbsolutePath() : "Android/obb/com.sottr.android",
                 saveDir(this).getAbsolutePath(),
                 userDir(this).getAbsolutePath()));
 

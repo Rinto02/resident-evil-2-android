@@ -1,6 +1,6 @@
 # Project: shadow-of-the-tomb-raider-android
 
-Native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam, AppID `750920`, DirectX 11, `-nolauncher`) for Android ARM64 (`ch.plum.sottrrecomp`), forked from an earlier MIT-licensed Android recompilation runtime and adapted for this game.
+Native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam, AppID `750920`, DirectX 11, `-nolauncher`) for Android ARM64 (`com.sottr.android`), forked from an earlier MIT-licensed Android recompilation runtime and adapted for this game.
 
 ## Current status (2026-12-11)
 

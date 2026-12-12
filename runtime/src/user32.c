@@ -1567,35 +1567,29 @@ void w64_user32_key(int vk, int down)
  * schedule after the game window appears, stopping as soon as
  * profile.dat exists (dialog accepted) or after ~90 s. Later launches
  * with an existing profile get no injection at all. */
+static int nonempty_file(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && st.st_size > 0;
+}
 static int profile_exists(void)
 {
-    /* Only the actual read path counts (device log 2026-12-12):
-     * Documents\Shadow of the Tomb Raider\<SteamID64>\profile.dat under
-     * the user dir, nonempty. A profile.dat sitting in the save dir made
-     * this return 1 while the dialog was still on screen, which skipped
-     * auto-Enter AND cleared the overlay's dialog context (A sent Space
-     * instead of Enter at the YES/NO prompt). */
-    char path[1024]; struct stat st;
-    if (w64_userdir[0]) {
-        snprintf(path, sizeof path,
-                 "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960267366/profile.dat",
-                 w64_userdir);
-        if (stat(path, &st) == 0 && st.st_size > 0) return 1;
-        snprintf(path, sizeof path,
-                 "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960265729/profile.dat",
-                 w64_userdir);
-        return stat(path, &st) == 0 && st.st_size > 0;
-    }
+    /* The game's own read/write path: Documents\Shadow of the Tomb Raider\<SteamID64>\profile.dat.
+     * Documents is routed to <W64_SAVEDIR>/<id>/ (Android/media) and, in older builds, to
+     * <userdir>/C/Users/Player/Documents/...; check both. Must be nonempty: the game first
+     * creates a 0-byte file and fills it a moment later. */
+    static const char *const ids[] = { "76561197960267366", "76561197960265729" };
+    char path[1400];
     const char *dir = getenv("W64_SAVEDIR");
-    if (dir && *dir) {
-        snprintf(path, sizeof path, "%s/76561197960267366/profile.dat", dir);
-        if (stat(path, &st) == 0 && st.st_size > 0) return 1;
-        snprintf(path, sizeof path, "%s/76561197960265729/profile.dat", dir);
-        if (stat(path, &st) == 0 && st.st_size > 0) return 1;
-        snprintf(path, sizeof path, "%s/profile.dat", dir);
-        if (stat(path, &st) == 0 && st.st_size > 0) return 1;
-        snprintf(path, sizeof path, "%s/steam_saves/profile.dat", dir);
-        if (stat(path, &st) == 0 && st.st_size > 0) return 1;
+    for (int i = 0; i < 2; i++) {
+        if (dir && *dir) {
+            snprintf(path, sizeof path, "%s/%s/profile.dat", dir, ids[i]);
+            if (nonempty_file(path)) return 1;
+        }
+        if (w64_userdir[0]) {
+            snprintf(path, sizeof path, "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/%s/profile.dat", w64_userdir, ids[i]);
+            if (nonempty_file(path)) return 1;
+        }
     }
     return 0;
 }
@@ -1607,6 +1601,12 @@ static void *auto_enter_thread(void *arg)
     /* wait for first presents (logos) then pulse */
     for (int i = 0; i < 120 && hp_present_count() < 30; i++) usleep(500000);
     for (int pulse = 0; pulse < 40; pulse++) {
+        /* Stop as soon as the game has written its profile: later pulses would press YES/Start
+         * through the main menu and drop straight into gameplay. */
+        if (profile_exists()) {
+            w64_log("[input] auto-Enter: profile.dat exists, stopping after %d pulses", pulse);
+            return NULL;
+        }
         w64_log("[input] auto-Enter pulse %d (profile dialog YES) qn=%d enter_dispatched=%u", pulse, g_qn, g_enter_dispatched);
         w64_user32_key(0x0D, 1);
         w64_xinput_set(0, 1, 0x1000 /* XINPUT_GAMEPAD_A */, 0, 0, 0, 0, 0, 0);
@@ -1633,7 +1633,10 @@ int w64_user32_input_context(void)
      * context off made A send Space and Menu send Esc=NO quit. */
     static uint64_t armed_ns;
     if (g_auto_enter_armed && !armed_ns) armed_ns = w64_now_ns();
-    if (g_auto_enter_armed && (w64_now_ns() - armed_ns) < 180ull*1000000000ull) ctx |= 2;
+    static uint64_t chk_ns; static int has_profile;
+    uint64_t nw = w64_now_ns();
+    if (!has_profile && nw - chk_ns > 1000000000ull) { chk_ns = nw; has_profile = profile_exists(); }
+    if (g_auto_enter_armed && !has_profile && (nw - armed_ns) < 180ull*1000000000ull) ctx |= 2;
     return ctx;
 }
 void w64_user32_auto_enter_start(void)

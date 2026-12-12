@@ -147,28 +147,30 @@ public class PadView extends View {
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         float u = Math.min(w, h) / 12f;
         stickR = u * 1.55f; stickCx = u * 2.3f; stickCy = h - u * 2.6f;
-        // Xbox shoulders top corners, mirror-symmetric: LT/RT same size,
-        // same height, same distance from their edge; LB/RB likewise.
-        // Lower than before so RT clears the top-right HUD pill (LT had
-        // no HUD above it, which made the pair look unequal).
-        float trigX = u * 1.7f, trigY = u * 2.35f, trigR = u * 0.78f;
-        float bumpX = u * 3.8f, bumpY = u * 2.35f, bumpR = u * 0.70f;
-        place(0, trigX, trigY, trigR);                      // LT
-        place(1, bumpX, bumpY, bumpR);                      // LB
-        place(2, w - trigX, trigY, trigR);                  // RT
-        place(3, w - bumpX, bumpY, bumpR);                  // RB
+        // All four shoulders EXACTLY the same size (RT looked smaller).
+        // RB/RT stay top-right (RT outer, RB inner, below the HUD pill);
+        // LT/LB move below the D-pad, in the middle of the left cluster
+        // (right of the joystick), per user layout 2026-12-12.
+        float shR = u * 0.74f;
+        place(0, u * 4.7f, h - u * 3.55f, shR);             // LT (below D-pad, middle)
+        place(1, u * 6.6f, h - u * 3.55f, shR);             // LB
+        place(2, w - u * 1.7f, u * 2.35f, shR);             // RT
+        place(3, w - u * 3.6f, u * 2.35f, shR);             // RB
         // ABXY diamond right side
         float fx = w - u * 3.1f, fy = h - u * 4.1f, fr = u * 0.82f, fd = u * 1.55f;
         place(4, fx, fy - fd, fr);                          // Y
         place(5, fx - fd, fy, fr);                          // X
         place(6, fx + fd, fy, fr);                          // B
         place(7, fx, fy + fd, fr);                          // A
-        // D-pad cross left-centre
-        float dx = u * 5.6f, dy = h - u * 3.1f, dr = u * 0.58f, dd = u * 1.02f;
+        // D-pad cross where L3 used to be, a little higher, centred
+        // exactly over the left joystick (same centre x) so the two
+        // match as one left cluster.
+        float dx = stickCx, dy = h - u * 5.95f, dr = u * 0.58f, dd = u * 1.02f;
         place(8, dx, dy - dd, dr); place(9, dx, dy + dd, dr);
         place(10, dx - dd, dy, dr); place(11, dx + dd, dy, dr);
-        // stick clicks + view/menu bottom centre
-        place(12, u * 2.3f, h - u * 5.6f, u * 0.58f);       // L3
+        // Stick clicks on the same bottom level, mirror-symmetric:
+        // L3 left-inner, R3 right-inner, identical size and height.
+        place(12, u * 7.6f, h - u * 1.7f, u * 0.58f);       // L3 (same level as R3)
         place(13, w - u * 7.6f, h - u * 1.7f, u * 0.58f);  // R3
         place(14, w / 2f - u * 1.7f, h - u * 1.35f, u * 0.72f); // VIEW
         place(15, w / 2f + u * 1.7f, h - u * 1.35f, u * 0.72f); // MENU

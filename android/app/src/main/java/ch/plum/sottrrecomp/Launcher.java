@@ -55,7 +55,7 @@ public class Launcher extends Activity {
     private TextView status, helpView, readyPill;
     private Button[] catBtns;
     private View[] catPages;
-    private int selectedCat = 0;
+    private int selectedCat = 1; // Manage Graphics shows first on open
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
     private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
@@ -831,7 +831,7 @@ public class Launcher extends Activity {
         playLp.bottomMargin = dp(14);
         root.addView(playCol, playLp);
 
-        selectCategory(0);
+        selectCategory(1); // Manage Graphics first whenever the app opens
         updateSettingButtons();
         updateJitCacheButton();
         setContentView(root);

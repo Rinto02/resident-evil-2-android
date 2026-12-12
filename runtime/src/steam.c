@@ -30,8 +30,12 @@ static void steam_save_dir(char *dir, size_t cap)
  *   <save dir>/profile.dat            (already in place)
  *   <user dir>/profile.dat, <game dir>/profile.dat
  *   /storage/emulated/0/Download/profile.dat, /storage/emulated/0/profile.dat
- * Targets: <save dir>, <user dir>/steam_saves, and the Documents path
- * (C:\Users\Player\Documents\Shadow of the Tomb Raider). */
+ * Targets: <save dir>, <user dir>/steam_saves, and the Documents paths.
+ * Device log 2026-12-12 proved the game actually reads/writes under
+ * C:\Users\Player\Documents\Shadow of the Tomb Raider\76561197960265729\
+ * (its SteamID64 subfolder: saveN.dat probes + SHCreateDirectoryExW there,
+ * no RemoteStorage calls at all), so that subfolder is the primary target;
+ * the parent Documents folder is kept as a fallback. */
 static void mkdirs_(const char *path)
 {
     char buf[1400];
@@ -71,18 +75,20 @@ void w64_seed_profile(void)
     done = 1;
     char savedir[1100];
     steam_save_dir(savedir, sizeof savedir);
-    char targets[3][1400];
+    char targets[4][1400];
     snprintf(targets[0], sizeof targets[0], "%s/profile.dat", savedir);
     snprintf(targets[1], sizeof targets[1], "%s/steam_saves/profile.dat",
              w64_userdir[0] ? w64_userdir : ".");
     snprintf(targets[2], sizeof targets[2],
+             "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960265729/profile.dat",
+             w64_userdir[0] ? w64_userdir : ".");
+    snprintf(targets[3], sizeof targets[3],
              "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/profile.dat",
              w64_userdir[0] ? w64_userdir : ".");
-    if (file_nonempty(targets[0]) && file_nonempty(targets[1])) {
-        w64_log("[profile] profile.dat present in save dir, no seed needed");
-        return;
-    }
-    char sources[5][1400];
+    /* No early return when only some targets exist: a previous build
+     * seeded the save dir but not the SteamID Documents folder the game
+     * reads, and the dialog persisted. copy_file skips existing files. */
+    char sources[6][1400];
     snprintf(sources[0], sizeof sources[0], "%s", targets[0]);
     snprintf(sources[1], sizeof sources[1], "%s/profile.dat",
              w64_userdir[0] ? w64_userdir : ".");
@@ -90,8 +96,9 @@ void w64_seed_profile(void)
              w64_gamedir[0] ? w64_gamedir : ".");
     snprintf(sources[3], sizeof sources[3], "/storage/emulated/0/Download/profile.dat");
     snprintf(sources[4], sizeof sources[4], "/storage/emulated/0/profile.dat");
+    snprintf(sources[5], sizeof sources[5], "%s", targets[2]);
     const char *src = NULL;
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 6; i++)
         if (file_nonempty(sources[i])) { src = sources[i]; break; }
     if (!src) {
         w64_log("[profile] no profile.dat found; to skip the profile-create dialog, "
@@ -99,7 +106,7 @@ void w64_seed_profile(void)
                 "and relaunch", savedir);
         return;
     }
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
         if (copy_file(src, targets[i]))
             w64_log("[profile] seeded profile.dat from %s -> %s", src, targets[i]);
     w64_log("[profile] profile.dat ready (%s), profile-create dialog should be skipped", src);

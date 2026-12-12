@@ -1513,6 +1513,14 @@ static int profile_exists(void)
         snprintf(path, sizeof path, "%s/steam_saves/profile.dat", dir);
         if (!stat(path, &st)) return 1;
     }
+    /* Actual read path (device log): Documents\Shadow of the Tomb
+     * Raider\<SteamID64>\profile.dat under the user dir. */
+    if (w64_userdir[0]) {
+        snprintf(path, sizeof path,
+                 "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960265729/profile.dat",
+                 w64_userdir);
+        if (!stat(path, &st)) return 1;
+    }
     return 0;
 }
 static void *auto_enter_thread(void *arg)

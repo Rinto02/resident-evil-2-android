@@ -453,10 +453,48 @@ static void wgi_stub_(CPU *c)
  * the game re-enumerated RawGameControllers+FromGameController thousands
  * of times without ever logging a button reading - it never registered
  * the controller as added, so A at the profile dialog was never read.
- * On Windows GamepadAdded fires for already-connected pads too. ---- */
+ * On Windows GamepadAdded fires for already-connected pads too.
+ *
+ * Lifetime/ABI rules (device crash 2026-12-12, signal 11 at ASCII
+ * "I Missi..." inside get_RawGameControllers, before the delivering log):
+ * the statics must AddRef the handler on add_* and Release it on
+ * remove_*. Without the AddRef the game dropped its reference after
+ * registering, the delegate was freed and its heap block reused by a
+ * string, so rd64(handler) yielded ASCII bytes as a vtable pointer.
+ * Also, w64_call into guest code clobbers the volatile argument
+ * registers, so every caller must save A(n) BEFORE delivering, and the
+ * vtable/Invoke pointers are validated against the guest image before
+ * dereferencing/calling them. ---- */
 static struct { uint64_t handler; int64_t token; int which; int pending; } g_wgi_handlers[32];
+static int wgi_in_image(uint64_t va)
+{
+    return w64_image_base && va - w64_image_base < w64_image_size;
+}
+/* IUnknown slot 1 (AddRef) / slot 2 (Release) on a guest handler.
+ * Returns 0 without calling if the vtable/method is not in the image. */
+static int wgi_handler_ref(CPU *c, uint64_t handler, int slot)
+{
+    if (handler <= 0x10000 || W64_IS_SENTINEL(handler)) return 0;
+    uint64_t vtbl = rd64(handler);
+    if (!wgi_in_image(vtbl)) {
+        w64_log("[wgi] handler %#llx vtbl %#llx not in guest image, skipping ref",
+                (unsigned long long)handler, (unsigned long long)vtbl);
+        return 0;
+    }
+    uint64_t fn = rd64(vtbl + 8 * (uint64_t)slot);
+    if (!wgi_in_image(fn)) {
+        w64_log("[wgi] handler %#llx slot %d fn %#llx not in guest image, skipping ref",
+                (unsigned long long)handler, slot, (unsigned long long)fn);
+        return 0;
+    }
+    w64_call(c, fn, 1, handler);
+    return 1;
+}
 static void wgi_deliver_added(CPU *c)
 {
+    static int delivering;
+    if (delivering) return; /* nested statics call from a handler: outer loop continues */
+    delivering = 1;
     for (int i = 0; i < 32; i++) {
         if (!g_wgi_handlers[i].handler || !g_wgi_handlers[i].pending) continue;
         g_wgi_handlers[i].pending = 0;
@@ -465,39 +503,54 @@ static void wgi_deliver_added(CPU *c)
         wgi_obj_t *item = raw ? g_raw : g_gamepad;
         uint64_t handler = g_wgi_handlers[i].handler;
         uint64_t vtbl = handler > 0x10000 ? rd64(handler) : 0;
-        uint64_t invoke = vtbl > 0x10000 ? rd64(vtbl + 24) : 0; /* ITypedEventHandler::Invoke slot 3 */
-        w64_log("[wgi] delivering %sAdded handler=%#llx invoke=%#llx (%s)",
+        uint64_t invoke = wgi_in_image(vtbl) ? rd64(vtbl + 24) : 0; /* EventHandler::Invoke slot 3 */
+        w64_log("[wgi] delivering %sAdded handler=%#llx vtbl=%#llx invoke=%#llx (%s)",
                 raw ? "RawGameController" : "Gamepad",
-                (unsigned long long)handler, (unsigned long long)invoke, W64_PAD_NAME);
-        if (invoke > 0x10000 && statics && item)
+                (unsigned long long)handler, (unsigned long long)vtbl,
+                (unsigned long long)invoke, W64_PAD_NAME);
+        if (wgi_in_image(invoke) && statics && item)
             w64_call(c, invoke, 3, handler,
                      (uint64_t)(uintptr_t)&statics->ifaces[0],
                      (uint64_t)(uintptr_t)&item->ifaces[0]);
+        else
+            w64_log("[wgi] %sAdded delivery skipped: invoke not in guest image",
+                    raw ? "RawGameController" : "Gamepad");
     }
+    delivering = 0;
 }
 static int64_t g_wgi_token_seq;
 static void wgi_add_event(CPU *c, int which, const char *name)
 {
+    uint64_t handler = A(1), token_out = A(2); /* save before guest call clobbers regs */
     int64_t token = __atomic_add_fetch(&g_wgi_token_seq, 1, __ATOMIC_RELAXED);
+    int stored = 0;
     for (int i = 0; i < 32; i++)
         if (!g_wgi_handlers[i].handler) {
-            g_wgi_handlers[i].handler = A(1);
+            g_wgi_handlers[i].handler = handler;
             g_wgi_handlers[i].token = token;
             g_wgi_handlers[i].which = which;
             g_wgi_handlers[i].pending = (which == 0 || which == 2); /* Added only */
+            stored = 1;
             break;
         }
-    if (A(2)) wr64(A(2), (uint64_t)token);
+    if (stored) wgi_handler_ref(c, handler, 1); /* AddRef: we hold it until remove_* */
+    if (token_out) wr64(token_out, (uint64_t)token);
     w64_log("[wgi] add_%s handler=%#llx token=%lld (%s already in list)",
-            name, (unsigned long long)A(1), (long long)token, W64_PAD_NAME);
+            name, (unsigned long long)handler, (long long)token, W64_PAD_NAME);
     RET(0);
 }
 static void wgi_remove_event(CPU *c, int which, const char *name)
 {
     int64_t token = (int64_t)A(1);
+    uint64_t release[32]; int nrel = 0;
     for (int i = 0; i < 32; i++)
-        if (g_wgi_handlers[i].token == token && g_wgi_handlers[i].which == which)
+        if (g_wgi_handlers[i].handler && g_wgi_handlers[i].token == token &&
+            g_wgi_handlers[i].which == which) {
+            release[nrel++] = g_wgi_handlers[i].handler;
             g_wgi_handlers[i].handler = 0;
+            g_wgi_handlers[i].pending = 0;
+        }
+    for (int i = 0; i < nrel; i++) wgi_handler_ref(c, release[i], 2); /* Release our AddRef */
     w64_log("[wgi] remove_%s token=%lld", name, (long long)token);
     RET(0);
 }
@@ -513,40 +566,47 @@ WGI_EVENT(5, HeadsetDisconnected)
 WGI_EVENT(6, UserChanged)
 
 /* ---- statics ---- */
+/* NOTE: save every A(n) before wgi_deliver_added() - the guest handler
+ * Invoke clobbers rcx/rdx/r8/r9, so reading A(1) afterwards would write
+ * the vector pointer through the handler's sender argument instead of
+ * the caller's out-pointer. */
 static void wgi_get_Gamepads_(CPU *c)
 {
+    uint64_t out = A(1);
     wgi_deliver_added(c);
-    if (!A(1)) RET(0x80004003u);
+    if (!out) RET(0x80004003u);
     static unsigned n;
     if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 20)
         w64_log("[wgi] get_Gamepads -> 1 controller (%s VID=%04x PID=%04x)", W64_PAD_NAME, W64_PAD_VID, W64_PAD_PID);
     wgi_addref_obj(g_vec_gamepad);
-    wr64(A(1), (uint64_t)(uintptr_t)&g_vec_gamepad->ifaces[0]);
+    wr64(out, (uint64_t)(uintptr_t)&g_vec_gamepad->ifaces[0]);
     RET(0);
 }
 static void wgi_get_RawGameControllers_(CPU *c)
 {
+    uint64_t out = A(1);
     wgi_deliver_added(c);
-    if (!A(1)) RET(0x80004003u);
+    if (!out) RET(0x80004003u);
     static unsigned n;
     if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 20)
         w64_log("[wgi] get_RawGameControllers -> 1 controller (%s VID=%04x PID=%04x)", W64_PAD_NAME, W64_PAD_VID, W64_PAD_PID);
     wgi_addref_obj(g_vec_raw);
-    wr64(A(1), (uint64_t)(uintptr_t)&g_vec_raw->ifaces[0]);
+    wr64(out, (uint64_t)(uintptr_t)&g_vec_raw->ifaces[0]);
     RET(0);
 }
 static void wgi_FromGameController_(CPU *c)   /* (controller, out**) on statics */
 {
-    wgi_deliver_added(c);
     wgi_obj_t *o = wgi_self(c);
-    if (!A(2)) RET(0x80004003u);
+    uint64_t ctrl = A(1), out = A(2);
+    wgi_deliver_added(c);
+    if (!out) RET(0x80004003u);
     wgi_obj_t *item = (o && o->kind == K_RAW_STATICS) ? g_raw : g_gamepad;
     { static unsigned n; if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 20)
     w64_log("[wgi] %s FromGameController(%#llx) -> %s", wgi_kind_name(o),
-            (unsigned long long)A(1), wgi_kind_name(item)); }
-    if (!A(1)) { wr64(A(2), 0); RET(0); }
+            (unsigned long long)ctrl, wgi_kind_name(item)); }
+    if (!ctrl) { wr64(out, 0); RET(0); }
     wgi_addref_obj(item);
-    wr64(A(2), (uint64_t)(uintptr_t)&item->ifaces[0]);
+    wr64(out, (uint64_t)(uintptr_t)&item->ifaces[0]);
     RET(0);
 }
 static void wgi_ActivateInstance_(CPU *c)     /* IActivationFactory slot 6 */

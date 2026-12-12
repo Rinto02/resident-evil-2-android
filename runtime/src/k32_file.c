@@ -317,6 +317,7 @@ static void CreateFileW_(CPU *c)
     static int ftrace = -1;
     if (ftrace < 0) ftrace = getenv("W64_FILES") != NULL;
     if (ftrace) w64_log("[file] CreateFileW %s acc %#x disp %u -> %#llx", u, AU(1), AU(4), (unsigned long long)h);
+    else if (strstr(u, ".dat")) w64_log("[file] CreateFileW %s -> %s acc %#x disp %u h=%#llx err=%u", u, p, AU(1), AU(4), (unsigned long long)h, w64_get_last_error());
     else if (h == INVALID_HANDLE && w64_trace) w64_log("[file] CreateFileW %s (%s) failed %u", u, p, w64_get_last_error());
     free(u);
     RET(h);

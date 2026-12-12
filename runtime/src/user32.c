@@ -1127,7 +1127,7 @@ static uint32_t g_ri_seq, g_ri_read;          /* next sequence number; first one
 static pthread_mutex_t g_rimu = PTHREAD_MUTEX_INITIALIZER;
 static int g_ri_mouse, g_ri_kbd = 1; /* kbd always: registration may be late */
 static uint64_t g_ri_target;
-static uint32_t ri_size(uint32_t type) { return type == 0 ? 48 : 40; } /* header 24 + RAWMOUSE 24 / RAWKEYBOARD 16 */
+static uint32_t ri_size(uint32_t type) { (void)type; return 48; } /* header 24 + RAWMOUSE/RAWKEYBOARD 24 (x64 sizeof) */
 
 static void ri_push(uint32_t type, const void *data, size_t n)
 {
@@ -1600,7 +1600,7 @@ static void *auto_enter_thread(void *arg)
     /* pulse even if bundled profile exists: failed-load dialog still needs YES */
     /* wait for first presents (logos) then pulse */
     for (int i = 0; i < 120 && hp_present_count() < 30; i++) usleep(500000);
-    for (int pulse = 0; pulse < 12; pulse++) {
+    for (int pulse = 0; pulse < 40; pulse++) {
         w64_log("[input] auto-Enter pulse %d (profile dialog YES) qn=%d enter_dispatched=%u", pulse, g_qn, g_enter_dispatched);
         w64_user32_key(0x0D, 1);
         w64_xinput_set(0, 1, 0x1000 /* XINPUT_GAMEPAD_A */, 0, 0, 0, 0, 0, 0);

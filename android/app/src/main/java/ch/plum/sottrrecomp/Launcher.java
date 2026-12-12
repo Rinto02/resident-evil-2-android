@@ -7,6 +7,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -45,7 +49,10 @@ public class Launcher extends Activity {
     static final String PREF_TOUCH = "touch_mode"; // auto | on | off
     static final String PREF_HUD = "hud_on";       // boolean, default on
 
-    private TextView status, helpView;
+    private TextView status, helpView, readyPill;
+    private Button[] catBtns;
+    private View[] catPages;
+    private int selectedCat = 0;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
     private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
@@ -413,6 +420,75 @@ public class Launcher extends Activity {
         }
     }
 
+
+    // ---- Launcher theme (jungle temple / gold, per design mock) ----
+    private static final int GOLD = Color.rgb(232, 178, 84);
+    private static final int CREAM = Color.rgb(243, 236, 222);
+    private static final int CREAM_DIM = Color.rgb(198, 188, 168);
+
+    private GradientDrawable rounded(int fill, int stroke, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radiusDp));
+        if (stroke != 0) d.setStroke(Math.max(1, dp(1)), stroke);
+        return d;
+    }
+
+    private Button featureButton(int textRes, View.OnClickListener l) {
+        Button b = new Button(this);
+        if (textRes != 0) b.setText(textRes);
+        b.setAllCaps(false);
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        b.setTextColor(CREAM);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        b.setMinHeight(dp(50));
+        b.setBackground(rounded(Color.argb(165, 16, 18, 14), Color.argb(120, 232, 178, 84), 8));
+        if (l != null) b.setOnClickListener(l);
+        return b;
+    }
+
+    private TextView sectionLabel(int textRes) {
+        TextView t = new TextView(this);
+        t.setText(textRes);
+        t.setTextColor(GOLD);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setAllCaps(true);
+        t.setPadding(dp(2), dp(10), 0, dp(6));
+        return t;
+    }
+
+    private LinearLayout categoryPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(14), dp(2), dp(14), dp(14));
+        return page;
+    }
+
+    private void addFeature(LinearLayout page, Button b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        page.addView(b, lp);
+    }
+
+    private void selectCategory(int idx) {
+        selectedCat = idx;
+        if (catBtns == null) return;
+        for (int i = 0; i < catBtns.length; i++) {
+            boolean sel = i == idx;
+            catBtns[i].setTextColor(sel ? GOLD : CREAM);
+            catBtns[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            catBtns[i].setBackground(sel
+                    ? rounded(Color.argb(90, 120, 84, 30), Color.argb(200, 232, 178, 84), 8)
+                    : rounded(Color.TRANSPARENT, 0, 8));
+            if (catPages != null && catPages[i] != null) {
+                catPages[i].setVisibility(sel ? View.VISIBLE : View.GONE);
+            }
+        }
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (!isTaskRoot() && Intent.ACTION_MAIN.equals(getIntent().getAction())
@@ -423,108 +499,156 @@ public class Launcher extends Activity {
         for (File d : allImportDirs(this)) d.mkdirs();
         userDir(this).mkdirs();
 
+        // Root: jungle-temple background art (Lara right) + dark gradient for text legibility.
+        FrameLayout root = new FrameLayout(this);
+        ImageView bg = new ImageView(this);
+        bg.setImageResource(R.drawable.launcher_bg);
+        bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        root.addView(bg, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        View shade = new View(this);
+        GradientDrawable shadeGrad = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.argb(205, 8, 10, 8), Color.argb(120, 8, 10, 8), Color.argb(25, 8, 10, 8)});
+        shade.setBackground(shadeGrad);
+        root.addView(shade, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(28), dp(22), dp(28), dp(22));
-        col.setBackgroundColor(Color.rgb(18, 14, 16));
+        col.setPadding(dp(26), dp(16), dp(26), dp(16));
+        root.addView(col, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         TextView title = new TextView(this);
         title.setText(R.string.app_name);
-        title.setTextColor(Color.rgb(218, 56, 58));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
+        title.setTextColor(GOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36);
         title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setShadowLayer(dp(3), 0, dp(2), Color.argb(220, 0, 0, 0));
         col.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText(getString((!BuildConfig.LAZY_JIT || SottrActivity.hasBundledAot(this)) ? R.string.subtitle_aot : R.string.subtitle_lazy, BuildConfig.VERSION_NAME));
-        sub.setTextColor(Color.rgb(182, 174, 170));
-        sub.setPadding(0, 0, 0, dp(14));
+        sub.setTextColor(CREAM);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        sub.setShadowLayer(dp(2), 0, dp(1), Color.argb(220, 0, 0, 0));
+        sub.setPadding(0, 0, 0, dp(10));
         col.addView(sub);
 
+        // Progress / status panel (top, under title) with Cancel while importing.
+        LinearLayout progressPanel = new LinearLayout(this);
+        progressPanel.setOrientation(LinearLayout.VERTICAL);
+        progressPanel.setPadding(dp(16), dp(10), dp(16), dp(12));
+        progressPanel.setBackground(rounded(Color.argb(185, 14, 16, 12), Color.argb(150, 232, 178, 84), 12));
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
         status = new TextView(this);
-        status.setTextColor(Color.rgb(236, 232, 228));
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        status.setPadding(0, 0, 0, dp(8));
-        col.addView(status);
-
-        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(1000);
-        bar.setVisibility(View.GONE);
-        col.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)));
-
-        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(8), 0, 0);
-        play = new Button(this);
-        play.setText(R.string.btn_play);
-        play.setOnClickListener(v -> startGame());
-        importBtn = new Button(this);
-        importBtn.setText(R.string.btn_import_folder);
-        importBtn.setOnClickListener(v -> pickFolder());
-        packBtn = new Button(this);
-        packBtn.setText(R.string.btn_import_pack);
-        packBtn.setOnClickListener(v -> pickPack());
+        status.setTextColor(CREAM);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        statusRow.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         cancelBtn = new Button(this);
         cancelBtn.setText(R.string.btn_cancel);
+        cancelBtn.setAllCaps(true);
+        cancelBtn.setTextColor(Color.rgb(255, 210, 200));
+        cancelBtn.setBackground(rounded(Color.argb(200, 120, 32, 28), Color.argb(200, 220, 90, 80), 8));
         cancelBtn.setVisibility(View.GONE);
         cancelBtn.setOnClickListener(v -> { if (importer != null) importer.cancel(); });
-        row.addView(play, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.8f));
-        row.addView(importBtn, wp);
-        row.addView(packBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.2f));
-        row.addView(cancelBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        col.addView(row);
+        statusRow.addView(cancelBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+        progressPanel.addView(statusRow);
+        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(GOLD));
+        bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.argb(90, 255, 255, 255)));
+        bar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
+        barLp.topMargin = dp(8);
+        progressPanel.addView(bar, barLp);
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ppLp.rightMargin = dp(330);
+        ppLp.bottomMargin = dp(12);
+        col.addView(progressPanel, ppLp);
 
-        LinearLayout settingsRow1 = new LinearLayout(this);
-        settingsRow1.setOrientation(LinearLayout.HORIZONTAL);
-        settingsRow1.setPadding(0, dp(8), 0, 0);
-        presetBtn = new Button(this);
-        presetBtn.setOnClickListener(v -> {
+        // Settings panel: left categories, features inside each category.
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(rounded(Color.argb(195, 12, 14, 11), Color.argb(170, 232, 178, 84), 14));
+        TextView panelHeader = new TextView(this);
+        panelHeader.setText(R.string.settings_header);
+        panelHeader.setTextColor(CREAM);
+        panelHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        panelHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        panelHeader.setAllCaps(true);
+        panelHeader.setPadding(dp(16), dp(12), dp(16), dp(10));
+        panel.addView(panelHeader);
+        View headerLine = new View(this);
+        headerLine.setBackgroundColor(Color.argb(110, 232, 178, 84));
+        panel.addView(headerLine, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
+        LinearLayout panelBody = new LinearLayout(this);
+        panelBody.setOrientation(LinearLayout.HORIZONTAL);
+
+        LinearLayout catCol = new LinearLayout(this);
+        catCol.setOrientation(LinearLayout.VERTICAL);
+        catCol.setPadding(dp(10), dp(10), dp(10), dp(10));
+        int[] catLabels = {R.string.cat_choose_game, R.string.cat_graphics, R.string.cat_tweaks,
+                R.string.cat_logs, R.string.cat_about};
+        catBtns = new Button[catLabels.length];
+        for (int i = 0; i < catLabels.length; i++) {
+            final int idx = i;
+            Button cb = new Button(this);
+            cb.setText(catLabels[i]);
+            cb.setAllCaps(true);
+            cb.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            cb.setPadding(dp(12), dp(6), dp(12), dp(6));
+            cb.setMinHeight(dp(46));
+            cb.setOnClickListener(v -> selectCategory(idx));
+            catBtns[i] = cb;
+            LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cbLp.bottomMargin = dp(4);
+            catCol.addView(cb, cbLp);
+        }
+        panelBody.addView(catCol, new LinearLayout.LayoutParams(dp(205), ViewGroup.LayoutParams.MATCH_PARENT));
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.argb(80, 232, 178, 84));
+        panelBody.addView(divider, new LinearLayout.LayoutParams(Math.max(1, dp(1)), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Feature buttons (same actions/prefs as before, grouped by category).
+        importBtn = featureButton(R.string.btn_import_folder, v -> pickFolder());
+        packBtn = featureButton(R.string.btn_import_pack, v -> pickPack());
+        presetBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             String cur = p.getString(PREF_PRESET, defaultPreset());
             String next = "low".equals(cur) ? "balanced" : "balanced".equals(cur) ? "high" : "low";
             p.edit().putString(PREF_PRESET, next).apply();
             updateSettingButtons();
         });
-        resBtn = new Button(this);
-        resBtn.setOnClickListener(v -> {
+        resBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             String cur = p.getString(PREF_RES, defaultRes());
             String next = "720".equals(cur) ? "900" : "900".equals(cur) ? "1080" : "1080".equals(cur) ? "native" : "native".equals(cur) ? "540" : "720";
             p.edit().putString(PREF_RES, next).apply();
             updateSettingButtons();
         });
-        fpsBtn = new Button(this);
-        fpsBtn.setOnClickListener(v -> {
+        fpsBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             int next = p.getInt(PREF_FPS, defaultFps()) == 60 ? 30 : 60;
             p.edit().putInt(PREF_FPS, next).apply();
             updateSettingButtons();
         });
-        hudBtn = new Button(this);
-        hudBtn.setOnClickListener(v -> {
+        hudBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             p.edit().putBoolean(PREF_HUD, !p.getBoolean(PREF_HUD, true)).apply();
             updateSettingButtons();
         });
-        settingsRow1.addView(presetBtn, wp);
-        settingsRow1.addView(resBtn, wp);
-        settingsRow1.addView(fpsBtn, wp);
-        settingsRow1.addView(hudBtn, wp);
-        col.addView(settingsRow1);
-
-        LinearLayout settingsRow2 = new LinearLayout(this);
-        settingsRow2.setOrientation(LinearLayout.HORIZONTAL);
-        settingsRow2.setPadding(0, dp(6), 0, 0);
-        drvBtn = new Button(this);
-        drvBtn.setOnClickListener(v -> cycleDriver());
-        importDrvBtn = new Button(this);
-        importDrvBtn.setText(R.string.btn_import_driver);
-        importDrvBtn.setOnClickListener(v -> pickDriver());
-        removeDrvBtn = new Button(this);
-        removeDrvBtn.setText(R.string.btn_remove_driver);
-        removeDrvBtn.setOnClickListener(v -> {
+        drvBtn = featureButton(0, v -> cycleDriver());
+        importDrvBtn = featureButton(R.string.btn_import_driver, v -> pickDriver());
+        removeDrvBtn = featureButton(R.string.btn_remove_driver, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
             if (cd != null) {
@@ -534,27 +658,15 @@ public class Launcher extends Activity {
                 status.setText(R.string.drv_removed);
             }
         });
-        touchBtn = new Button(this);
-        touchBtn.setOnClickListener(v -> {
+        touchBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             String cur = p.getString(PREF_TOUCH, "auto");
             String next = "auto".equals(cur) ? "on" : "on".equals(cur) ? "off" : "auto";
             p.edit().putString(PREF_TOUCH, next).apply();
             updateSettingButtons();
         });
-        settingsRow2.addView(drvBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.3f));
-        settingsRow2.addView(importDrvBtn, wp);
-        settingsRow2.addView(removeDrvBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        settingsRow2.addView(touchBtn, wp);
-        col.addView(settingsRow2);
-        updateSettingButtons();
-
-        LinearLayout toolsRow = new LinearLayout(this);
-        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
-        toolsRow.setPadding(0, dp(6), 0, 0);
         if (BuildConfig.LAZY_JIT) {
-            clearJitBtn = new Button(this);
-            clearJitBtn.setOnClickListener(v -> {
+            clearJitBtn = featureButton(0, v -> {
                 File u = userDir(this);
                 deleteRecursive(jitCacheDir(this));
                 deleteRecursive(new File(u, "dxvk_cache"));
@@ -565,30 +677,114 @@ public class Launcher extends Activity {
                 updateJitCacheButton();
                 status.setText(R.string.status_jit_cache_cleared);
             });
-            toolsRow.addView(clearJitBtn, wp);
-            updateJitCacheButton();
         }
-        copyLogBtn = new Button(this);
-        copyLogBtn.setText(R.string.btn_copy_log);
-        copyLogBtn.setOnClickListener(v -> copyRuntimeLog());
-        toolsRow.addView(copyLogBtn, wp);
-        exportLogBtn = new Button(this);
-        exportLogBtn.setText(R.string.btn_export_log);
-        exportLogBtn.setOnClickListener(v -> exportRuntimeLog());
-        toolsRow.addView(exportLogBtn, wp);
-        col.addView(toolsRow);
+        copyLogBtn = featureButton(R.string.btn_copy_log, v -> copyRuntimeLog());
+        exportLogBtn = featureButton(R.string.btn_export_log, v -> exportRuntimeLog());
 
         helpView = new TextView(this);
-        helpView.setTextColor(Color.rgb(164, 156, 154));
-        helpView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        helpView.setPadding(0, dp(14), 0, 0);
-        col.addView(helpView);
+        helpView.setTextColor(CREAM_DIM);
+        helpView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        helpView.setPadding(dp(2), dp(6), dp(2), dp(4));
 
-        ScrollView sv = new ScrollView(this);
-        sv.setFillViewport(true);
-        sv.setBackgroundColor(Color.rgb(18, 14, 16));
-        sv.addView(col);
-        setContentView(sv);
+        LinearLayout pageGame = categoryPage();
+        pageGame.addView(sectionLabel(R.string.sec_game_data));
+        addFeature(pageGame, importBtn);
+        addFeature(pageGame, packBtn);
+        pageGame.addView(helpView);
+
+        LinearLayout pageGfx = categoryPage();
+        pageGfx.addView(sectionLabel(R.string.sec_graphics));
+        addFeature(pageGfx, presetBtn);
+        addFeature(pageGfx, resBtn);
+        addFeature(pageGfx, fpsBtn);
+        addFeature(pageGfx, hudBtn);
+
+        LinearLayout pageTweaks = categoryPage();
+        pageTweaks.addView(sectionLabel(R.string.sec_engine));
+        addFeature(pageTweaks, drvBtn);
+        addFeature(pageTweaks, importDrvBtn);
+        addFeature(pageTweaks, removeDrvBtn);
+        addFeature(pageTweaks, touchBtn);
+        if (clearJitBtn != null) addFeature(pageTweaks, clearJitBtn);
+
+        LinearLayout pageLogs = categoryPage();
+        pageLogs.addView(sectionLabel(R.string.sec_logs));
+        addFeature(pageLogs, copyLogBtn);
+        addFeature(pageLogs, exportLogBtn);
+
+        LinearLayout pageAbout = categoryPage();
+        pageAbout.addView(sectionLabel(R.string.sec_about));
+        TextView aboutView = new TextView(this);
+        aboutView.setText(getString(R.string.about_text, BuildConfig.VERSION_NAME));
+        aboutView.setTextColor(CREAM_DIM);
+        aboutView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        aboutView.setPadding(dp(2), dp(2), dp(2), dp(4));
+        pageAbout.addView(aboutView);
+
+        catPages = new View[]{pageGame, pageGfx, pageTweaks, pageLogs, pageAbout};
+        FrameLayout pageHost = new FrameLayout(this);
+        for (View page : catPages) {
+            ScrollView pageScroll = new ScrollView(this);
+            pageScroll.setFillViewport(true);
+            pageScroll.addView(page);
+            pageHost.addView(pageScroll, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        // selectCategory toggles the ScrollView wrappers, so track those instead.
+        View[] wrappers = new View[catPages.length];
+        for (int i = 0; i < wrappers.length; i++) wrappers[i] = pageHost.getChildAt(i);
+        catPages = wrappers;
+        panelBody.addView(pageHost, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        panel.addView(panelBody, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout mainRow = new LinearLayout(this);
+        mainRow.setOrientation(LinearLayout.HORIZONTAL);
+        mainRow.addView(panel, new LinearLayout.LayoutParams(dp(640), ViewGroup.LayoutParams.MATCH_PARENT));
+        col.addView(mainRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Bottom-right: ready pill + big gold PLAY.
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomRow.setGravity(Gravity.BOTTOM);
+        bottomRow.setPadding(0, dp(10), 0, 0);
+        View bottomSpacer = new View(this);
+        bottomRow.addView(bottomSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        LinearLayout playCol = new LinearLayout(this);
+        playCol.setOrientation(LinearLayout.VERTICAL);
+        playCol.setGravity(Gravity.END);
+        readyPill = new TextView(this);
+        readyPill.setText(R.string.not_ready);
+        readyPill.setTextColor(CREAM);
+        readyPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        readyPill.setAllCaps(true);
+        readyPill.setPadding(dp(14), dp(5), dp(14), dp(5));
+        readyPill.setBackground(rounded(Color.argb(170, 14, 16, 12), Color.argb(150, 232, 178, 84), 20));
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillLp.bottomMargin = dp(8);
+        playCol.addView(readyPill, pillLp);
+        play = new Button(this);
+        play.setText(getString(R.string.btn_play) + "  ▶");
+        play.setAllCaps(true);
+        play.setTextColor(Color.rgb(58, 36, 8));
+        play.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        play.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable playGrad = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.rgb(255, 214, 120), Color.rgb(232, 164, 60), Color.rgb(196, 122, 32)});
+        playGrad.setCornerRadius(dp(14));
+        playGrad.setStroke(Math.max(1, dp(2)), Color.rgb(255, 226, 150));
+        play.setBackground(playGrad);
+        play.setOnClickListener(v -> startGame());
+        playCol.addView(play, new LinearLayout.LayoutParams(dp(250), dp(64)));
+        bottomRow.addView(playCol);
+        col.addView(bottomRow);
+
+        selectCategory(0);
+        updateSettingButtons();
+        updateJitCacheButton();
+        setContentView(root);
         refresh();
         if (getIntent().getBooleanExtra("autostart", false) && GameImporter.installed(gameDir(this))) {
             startGame();
@@ -621,6 +817,8 @@ public class Launcher extends Activity {
         File pack = ok ? null : GameImporter.findPack(packSearch);
         if (pack != null && importer == null) { unpack(pack, pack::delete); return; }
         play.setEnabled(ok);
+        play.setAlpha(ok ? 1f : 0.45f);
+        if (readyPill != null) readyPill.setText(ok ? R.string.ready_to_launch : R.string.not_ready);
         if (ok) {
             String src;
             if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
@@ -633,7 +831,10 @@ public class Launcher extends Activity {
     }
 
     private void setBusy(boolean busy) {
-        play.setEnabled(!busy && GameImporter.installed(gameDir(this)));
+        boolean ready = !busy && GameImporter.installed(gameDir(this));
+        play.setEnabled(ready);
+        play.setAlpha(ready ? 1f : 0.45f);
+        if (readyPill != null) readyPill.setText(ready ? R.string.ready_to_launch : R.string.not_ready);
         importBtn.setEnabled(!busy);
         packBtn.setEnabled(!busy);
         cancelBtn.setVisibility(busy ? View.VISIBLE : View.GONE);

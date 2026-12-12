@@ -83,4 +83,18 @@
     <string name="boot_jit_init">Loading game &amp; JIT cache (first launch takes 1–3 min)…</string>
     <string name="boot_jit_cached">Loaded %1$d cached functions — initializing Vulkan…</string>
     <string name="boot_jit_compiling">Compiling JIT: %1$d new (%2$d cached) — please wait…</string>
+    <string name="settings_header">⚙  Game Settings</string>
+    <string name="cat_choose_game">📁  Choose Game</string>
+    <string name="cat_graphics">🖥  Manage Graphics</string>
+    <string name="cat_tweaks">🔧  Tweaks</string>
+    <string name="cat_logs">&gt;_  Logs</string>
+    <string name="cat_about">ℹ  About</string>
+    <string name="sec_game_data">Game Data</string>
+    <string name="sec_graphics">Quick Graphics &amp; Performance</string>
+    <string name="sec_engine">Engine &amp; Controls</string>
+    <string name="sec_logs">Logs &amp; Diagnostics</string>
+    <string name="sec_about">About</string>
+    <string name="ready_to_launch">✓ Ready to Launch</string>
+    <string name="not_ready">Game data not imported yet</string>
+    <string name="about_text">Shadow of the Tomb Raider for Android (v%1$s)\n\nNative ARM64 port: the PC game code runs through a clean-room Lazy JIT, Direct3D 11 is translated to Vulkan. No emulator, no Wine.\n\nYou need your own legally owned PC copy of the game (SOTTR.exe + .tiger archives, approx. 40 GB) — import it under Choose Game.\n\nMore launcher features are coming; new options will appear inside these categories.</string>
 </resources>

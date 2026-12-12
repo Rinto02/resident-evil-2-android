@@ -955,10 +955,12 @@ static int key_down_now(int vk) {
 }
 void w64_user32_mouse_pos(int x, int y) { g_mx = x; g_my = y; }
 int w64_user32_key_down(int vk) { return vk >= 0 && vk < 256 && key_down_now(vk); }
-static void GetKeyState_(CPU *c) { int vk = AI(0) & 0xFF; RET((uint16_t)(key_down_now(vk) ? 0xFF80 : 0)); }
+static void GetKeyState_(CPU *c) { int vk = AI(0) & 0xFF; int down = key_down_now(vk);
+    if (down && (vk == 0x0D || vk == 0x1B)) { static unsigned n; if (n++ < 20) w64_log("[input] GetKeyState vk=%#x -> down", vk); }
+    RET((uint64_t)(int64_t)(int16_t)(down ? 0xFF80 : 0)); }
 static void GetAsyncKeyState_(CPU *c) { int vk = AI(0) & 0xFF;
     uint16_t r = (uint16_t)((key_down_now(vk) ? 0x8000 : 0) | (g_key_pressed[vk] ? 1 : 0));
-    g_key_pressed[vk] = 0; RET(r); }
+    g_key_pressed[vk] = 0; RET((uint64_t)(int64_t)(int16_t)r); }
 static void GetCursorPos_(CPU *c) { int32_t *p = AP(0); p[0] = g_mx; p[1] = g_my; RET(1); }
 static void SetCursorPos_(CPU *c) { g_mx = AI(0); g_my = AI(1); RET(1); }
 /* Cursor state as the game sets it (ShowCursor count, SetCursor(NULL), ClipCursor): the Android
@@ -1096,7 +1098,7 @@ static uint32_t g_ri_seq, g_ri_read;          /* next sequence number; first one
 static pthread_mutex_t g_rimu = PTHREAD_MUTEX_INITIALIZER;
 static int g_ri_mouse, g_ri_kbd = 1; /* kbd always: registration may be late */
 static uint64_t g_ri_target;
-static uint32_t ri_size(uint32_t type) { return type == 0 ? 48 : 40; }
+static uint32_t ri_size(uint32_t type) { return 48; } /* header 24 + RAWMOUSE/RAWKEYBOARD 24 */
 
 static void ri_push(uint32_t type, const void *data, size_t n)
 {
@@ -1127,7 +1129,7 @@ void w64_user32_raw_key(int vk, int down)
 {
     uint16_t sc = vk_to_sc(vk), make = sc & 0xFF, flags = (down ? 0 : 1) | ((sc & 0xE000) ? 2 : 0), v = (uint16_t)vk;
     uint32_t msg = down ? 0x100 : 0x101;
-    uint8_t k[16] = { 0 };
+    uint8_t k[24] = { 0 };
     memcpy(k, &make, 2); memcpy(k + 2, &flags, 2); memcpy(k + 6, &v, 2); memcpy(k + 8, &msg, 4);
     ri_push(1, k, sizeof k);
 }
@@ -1176,7 +1178,7 @@ static void GetRawInputData_(CPU *c)
         if ((int32_t)(r.seq + 1 - g_ri_read) > 0) g_ri_read = r.seq + 1;
         pthread_mutex_unlock(&g_rimu);
     }
-    if (input_log()) w64_log("[u32-ri] GetRawInputData h=%#llx cmd=%#x type=%u -> %u", (unsigned long long)A(0), cmd, r.type, need);
+    if (input_log() || r.type == 1) w64_log("[u32-ri] GetRawInputData h=%#llx cmd=%#x type=%u -> %u", (unsigned long long)A(0), cmd, r.type, need);
     RET(need);
 }
 static void q_drop_wm_input_upto(uint32_t seq_end)

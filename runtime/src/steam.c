@@ -75,7 +75,7 @@ void w64_seed_profile(void)
     done = 1;
     char savedir[1100];
     steam_save_dir(savedir, sizeof savedir);
-    char targets[4][1400];
+    char targets[5][1400];
     snprintf(targets[0], sizeof targets[0], "%s/profile.dat", savedir);
     snprintf(targets[1], sizeof targets[1], "%s/steam_saves/profile.dat",
              w64_userdir[0] ? w64_userdir : ".");
@@ -85,6 +85,9 @@ void w64_seed_profile(void)
     snprintf(targets[3], sizeof targets[3],
              "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/profile.dat",
              w64_userdir[0] ? w64_userdir : ".");
+    /* With Documents->Android/media routing (k32_file.c) the game path
+     * resolves to <savedir>/76561197960265729/profile.dat. */
+    snprintf(targets[4], sizeof targets[4], "%s/76561197960265729/profile.dat", savedir);
     /* No early return when only some targets exist: a previous build
      * seeded the save dir but not the SteamID Documents folder the game
      * reads, and the dialog persisted. copy_file skips existing files. */
@@ -106,7 +109,7 @@ void w64_seed_profile(void)
                 "and relaunch", savedir);
         return;
     }
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         if (copy_file(src, targets[i]))
             w64_log("[profile] seeded profile.dat from %s -> %s", src, targets[i]);
     w64_log("[profile] profile.dat ready (%s), profile-create dialog should be skipped", src);

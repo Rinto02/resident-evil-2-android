@@ -99,6 +99,11 @@ void w64_host_path(const char *win, char *out, size_t cap)
         full_path(s, norm, sizeof norm);
         if (norm[0] == '/') {
             snprintf(tmp, sizeof tmp, "%s", norm);
+        } else if (ieq_prefix(norm, "C:\\Users\\Player\\Documents\\Shadow of the Tomb Raider")
+                   && (norm[52] == 0 || norm[52] == '\\' || norm[52] == '/')
+                   && getenv("W64_SAVEDIR") && *getenv("W64_SAVEDIR")) {
+            const char *save_dir = getenv("W64_SAVEDIR");
+            snprintf(tmp, sizeof tmp, "%s%s", save_dir, norm + 52);
         } else if (ieq_prefix(norm, VGAME) && (norm[7] == 0 || norm[7] == '\\' || norm[7] == '/')) {
             snprintf(tmp, sizeof tmp, "%s%s", w64_gamedir, norm + 7);
         } else if (norm[0] && norm[1] == ':') {

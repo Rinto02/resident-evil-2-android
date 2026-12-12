@@ -210,8 +210,18 @@ w64_fn w64_find(const char *dll, const char *name)
         if (!strcmp(g_reg[i]->name, name) && (!dll || !g_reg[i]->dll || dll_eq(g_reg[i]->dll, dll)))
             return g_reg[i]->fn;
     if (dll && (!strncasecmp(dll, "api-ms-win-", 11) || !strncasecmp(dll, "ext-ms-win-", 11))) {
+        /* API-set DLLs are forwarders: SOTTR asks api-ms-win-core-winrt-l1-1-0
+         * for WindowsCreateStringReference, which is registered under the
+         * -string- api-set (and combase). Match any api-set/combase/kernel
+         * registration of the same name instead of returning NULL, which
+         * made Windows.Gaming.Input activation fail outright. */
         for (int i = 0; i < g_nreg; i++)
-            if (!strcmp(g_reg[i]->name, name) && g_reg[i]->dll && dll_eq(g_reg[i]->dll, "kernel32.dll"))
+            if (!strcmp(g_reg[i]->name, name) && g_reg[i]->dll &&
+                (!strncasecmp(g_reg[i]->dll, "api-ms-win-", 11) ||
+                 !strncasecmp(g_reg[i]->dll, "ext-ms-win-", 11) ||
+                 dll_eq(g_reg[i]->dll, "combase.dll") ||
+                 dll_eq(g_reg[i]->dll, "kernel32.dll") ||
+                 dll_eq(g_reg[i]->dll, "kernelbase.dll")))
                 return g_reg[i]->fn;
     }
     return NULL;

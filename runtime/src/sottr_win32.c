@@ -1021,6 +1021,18 @@ static void hid_string_fail_(CPU *c)      /* (handle, buf, len) -> BOOLEAN */
     if (A(1) && AU(2) >= 2) ((uint16_t *)AP(1))[0] = 0;
     RET(0);
 }
+static void hid_mfg_string_(CPU *c)
+{
+    if (!A(1) || AU(2) < 20) RET(0);
+    utf8_to_w16("Microsoft", (uint16_t *)AP(1), (int)(AU(2) / 2));
+    RET(1);
+}
+static void hid_product_string_(CPU *c)
+{
+    if (!A(1) || AU(2) < 64) RET(0);
+    utf8_to_w16("Xbox 360 Controller for Windows", (uint16_t *)AP(1), (int)(AU(2) / 2));
+    RET(1);
+}
 static void hid_feature_fail_(CPU *c) { RET(0); }   /* BOOLEAN */
 static void hidp_caps_fail_(CPU *c)       /* (preparsed, caps, &capsLength) */
 {
@@ -1313,13 +1325,19 @@ static void SetupDiOpenDeviceInterfaceW_(CPU *c)
       w64_log("[setupdi] OpenDeviceInterfaceW set=%#llx path='%s' flags=0x%x from %#llx",
               (unsigned long long)A(0), path ? path : "(null)", AU(2), (unsigned long long)rd64(c->rsp));
       free(path); }
-    if (A(0) != 0x53455401ull) { w64_set_last_error(ERROR_FILE_NOT_FOUND); RET(0); }
+    char *path2 = A(1) ? w16_to_utf8(AW(1), -1) : NULL;
+    int pad = path2 && (strcasestr(path2, "VID_045E") || strcasestr(path2, "ec87f1e3") ||
+                        strcasestr(path2, "4d1e55b2"));
+    free(path2);
     if (w64_arg(c, 3)) {
         uint64_t d = w64_arg(c, 3);
-        static const uint8_t guid[16] = { 0x80, 0x51, 0xa0, 0x1c, 0x99, 0xa6, 0x0a, 0x45,
-                                          0x9a, 0x0c, 0xde, 0x4f, 0xbe, 0x3d, 0xdd, 0x89 };
-        memcpy((uint8_t *)(uintptr_t)d + 4, guid, 16);   /* ClassGuid */
-        wr32(d + 20, 1);                                 /* DevInst */
+        static const uint8_t guid_disp[16] = { 0x68,0xe9,0x36,0x4d, 0x25,0xe3, 0xce,0x11,
+                                               0xbf,0xc1, 0x08,0x00,0x2b,0xe1,0x03,0x18 };
+        static const uint8_t guid_xna[16] = { 0x65,0xa3,0x1c,0xd6, 0xf4,0x5a, 0x86,0x44,
+                                              0x99,0x8b, 0x9d,0xb4,0x73,0x4c,0x6c,0xa3 };
+        memcpy((uint8_t *)(uintptr_t)d + 4, pad ? guid_xna : guid_disp, 16);
+        wr32(d + 20, pad ? 2 : 1);
+        wr64(d + 24, 0);
     }
     RET(1);
 }
@@ -1394,8 +1412,8 @@ static const w64_export_t sottr_win32_exports[] = {
     R("WINMM.dll", "mixerSetControlDetails", mmsys_invalhandle_),
     R("WINMM.dll", "waveInMessage", mmsys_invalhandle_),
     /* HID (7 in the census; the strings/feature/caps family) */
-    R("HID.DLL", "HidD_GetManufacturerString", hid_string_fail_),
-    R("HID.DLL", "HidD_GetProductString", hid_string_fail_),
+    R("HID.DLL", "HidD_GetManufacturerString", hid_mfg_string_),
+    R("HID.DLL", "HidD_GetProductString", hid_product_string_),
     R("HID.DLL", "HidD_GetSerialNumberString", hid_string_fail_),
     R("HID.DLL", "HidD_GetIndexedString", hid_indexed_string_fail_),
     R("HID.DLL", "HidD_GetFeature", hid_feature_fail_),

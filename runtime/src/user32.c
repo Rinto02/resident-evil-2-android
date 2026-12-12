@@ -129,19 +129,49 @@ static void send_size(CPU *c, wnd_t *w)
     call_proc(c, w, 0x0005 /* WM_SIZE */, 0, ((uint64_t)(uint16_t)w->h << 16) | (uint16_t)w->w);
 }
 
+static void q_post(uint64_t hwnd, uint32_t msg, uint64_t wp, uint64_t lp);
+/* SOTTR's WndProc (0x141003c50, verified by disassembly) drops WM_INPUT
+ * before GetRawInputData unless a subsystem gate (vtable+0x58, the
+ * window-active flag) is true, and ignores WM_KEYDOWN entirely
+ * (DefWindowProc): keyboard arrives only via raw input, gated on
+ * activation. It forwards WM_NCACTIVATE (0x86) and WM_ACTIVATE (0x06) to
+ * its internal queue, but WM_ACTIVATEAPP/WM_SETFOCUS go to DefWindowProc.
+ * We never sent WM_NCACTIVATE, and activation was delivered synchronously
+ * once at CreateWindow (before RegisterRawInputDevices / input init);
+ * the later ShowWindow(5) was swallowed by shown_once. Result: gate stayed
+ * false, every WM_INPUT dropped, XInput not polled, keyboard prompt dead.
+ * Send the full real-Windows activation sequence, queued (so the pump
+ * thread delivers it after input init), and re-send it on every show /
+ * raw-input registration / first key. */
+static void post_activation(uint64_t hwnd, const char *why)
+{
+    if (!hwnd) return;
+    g_focus = hwnd;
+    w64_log("[user32] post activation %#llx (%s)", (unsigned long long)hwnd, why);
+    q_post(hwnd, 0x0086 /* WM_NCACTIVATE */, 1, 0);
+    q_post(hwnd, 0x001C /* WM_ACTIVATEAPP */, 1, 0);
+    q_post(hwnd, 0x0006 /* WM_ACTIVATE */, 1 /* WA_ACTIVE */, 0);
+    q_post(hwnd, 0x0007 /* WM_SETFOCUS */, 0, 0);
+}
 /* shown_once doubles as "currently activated": cleared on hide so a later show re-activates. */
 static void activate_window(CPU *c, wnd_t *w)
 {
-    if (!w || w->shown_once) return;
+    if (!w) return;
+    int first = !w->shown_once;
     w->shown_once = 1;
     w->visible = 1;
     g_focus = w->hwnd;
+    if (!first) { post_activation(w->hwnd, "re-show"); return; }
     w64_log("[user32] activate %#llx (%dx%d)", (unsigned long long)w->hwnd, w->w, w->h);
     call_proc(c, w, 0x0018 /* WM_SHOWWINDOW */, 1, 0);
     send_size(c, w);
+    call_proc(c, w, 0x0086 /* WM_NCACTIVATE */, 1, 0);
     call_proc(c, w, 0x001C /* WM_ACTIVATEAPP */, 1, 0);
     call_proc(c, w, 0x0006 /* WM_ACTIVATE */, 1 /* WA_ACTIVE */, 0);
     call_proc(c, w, 0x0007 /* WM_SETFOCUS */, 0, 0);
+    /* Queued copy too: the synchronous one can land before the game's
+     * input subsystem/queue consumer exists. */
+    post_activation(w->hwnd, "create");
 }
 static void hide_window(CPU *c, wnd_t *w)
 {
@@ -151,7 +181,6 @@ static void hide_window(CPU *c, wnd_t *w)
 }
 /* CreateWindowExW/A(exstyle, class, name, style, x, y, w, h, parent, menu, inst, param) */
 void w64_user32_script_start(void);
-static void q_post(uint64_t hwnd, uint32_t msg, uint64_t wp, uint64_t lp);
 static void create_window(CPU *c, int wide)
 {
     w64_user32_script_start();
@@ -349,10 +378,10 @@ static void IsIconic_(CPU *c) { RET(0); }
 static void GetParent_(CPU *c) { wnd_t *w = wnd(A(0)); RET(w ? w->parent : 0); }
 static void GetDesktopWindow_(CPU *c) { RET(0x10000ull); }
 static void GetFocus_(CPU *c) { RET(g_focus); }
-static void SetFocus_(CPU *c) { uint64_t old = g_focus; if (wnd(A(0))) g_focus = A(0); RET(old); }
+static void SetFocus_(CPU *c) { uint64_t old = g_focus; if (wnd(A(0))) { g_focus = A(0); post_activation(A(0), "SetFocus"); } RET(old); }
 static void GetActiveWindow_(CPU *c) { RET(g_focus ? g_focus : w64_user32_main_window()); }
 static void GetForegroundWindow_(CPU *c) { RET(g_focus ? g_focus : w64_user32_main_window()); }
-static void SetForegroundWindow_(CPU *c) { RET(1); }
+static void SetForegroundWindow_(CPU *c) { if (wnd(A(0))) post_activation(A(0), "SetForegroundWindow"); RET(1); }
 static void SetCapture_(CPU *c) { uint64_t o = g_capture; g_capture = A(0); RET(o); }
 static void ReleaseCapture_(CPU *c) { g_capture = 0; RET(1); }
 static void EnumWindows_(CPU *c)
@@ -1098,7 +1127,7 @@ static uint32_t g_ri_seq, g_ri_read;          /* next sequence number; first one
 static pthread_mutex_t g_rimu = PTHREAD_MUTEX_INITIALIZER;
 static int g_ri_mouse, g_ri_kbd = 1; /* kbd always: registration may be late */
 static uint64_t g_ri_target;
-static uint32_t ri_size(uint32_t type) { return 48; } /* header 24 + RAWMOUSE/RAWKEYBOARD 24 */
+static uint32_t ri_size(uint32_t type) { return type == 0 ? 48 : 40; } /* header 24 + RAWMOUSE 24 / RAWKEYBOARD 16 */
 
 static void ri_push(uint32_t type, const void *data, size_t n)
 {
@@ -1161,13 +1190,20 @@ static void RegisterRawInputDevices_(CPU *c)
         if (on && rd64(d + 8)) g_ri_target = rd64(d + 8);
         w64_log("[user32] RegisterRawInputDevices page %u usage %u flags %#x hwnd %#llx", page, usage, fl, (unsigned long long)rd64(d + 8));
     }
+    /* Input subsystem exists now: (re)deliver activation so its
+     * window-active gate opens before the first WM_INPUT. */
+    post_activation(g_ri_target ? g_ri_target : w64_user32_main_window(), "RegisterRawInputDevices");
     RET(1);
 }
 /* GetRawInputData(h, command, data, *size, header size) */
 static void GetRawInputData_(CPU *c)
 {
     rawrec_t r;
-    if (!ri_find(A(0), &r)) RET(0xFFFFFFFFu);
+    if (!ri_find(A(0), &r)) {
+        static unsigned nfail;
+        if (nfail++ < 20) w64_log("[u32-ri] GetRawInputData h=%#llx cmd=%#x -> ri_find FAILED", (unsigned long long)A(0), AU(1));
+        RET(0xFFFFFFFFu);
+    }
     uint32_t cmd = AU(1), need = cmd == 0x10000005 /* RID_HEADER */ ? 24 : ri_size(r.type);
     if (!A(2)) { wr32(A(3), need); RET(0); }
     if (rd32(A(3)) < need) { w64_set_last_error(122); RET(0xFFFFFFFFu); }
@@ -1230,7 +1266,9 @@ static void get_raw_input_device_info(CPU *c, int wide)
     if (input_log()) w64_log("[u32-ri] GetRawInputDeviceInfo%s(h=%#llx, cmd=%#x, data=%#llx, *sz=%u)", wide ? "W" : "A", (unsigned long long)h, cmd, (unsigned long long)A(2), A(3) ? rd32(A(3)) : 0);
     if (h != HDEV_MOUSE && h != HDEV_KBD) RET(0xFFFFFFFFu);
     if (cmd == 0x20000007) {                                       /* RIDI_DEVICENAME (chars) */
-        const char *n = h == HDEV_MOUSE ? "\\\\?\\HID#VID_0000&PID_0001#mouse" : "\\\\?\\HID#VID_0000&PID_0002#keyboard";
+        const char *n = h == HDEV_MOUSE
+            ? "\\\\?\\HID#VID_045E&PID_0745&MI_01#8&12345678&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}"
+            : "\\\\?\\HID#VID_045E&PID_0745&MI_00#8&12345678&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
         uint32_t need = (uint32_t)strlen(n) + 1;
         if (!A(2) || rd32(A(3)) < need) { wr32(A(3), need); RET(A(2) ? 0xFFFFFFFFu : 0); }
         if (wide) utf8_to_w16(n, (uint16_t *)AP(2), (int)need);
@@ -1480,14 +1518,31 @@ void w64_user32_click(int x, int y)
     w64_user32_raw_mouse(0, 0, 0x0002, 0);
     w64_user32_post_input(0x0202, 0, (uint64_t)(uint16_t)x | ((uint64_t)(uint16_t)y << 16));
 }
+void w64_user32_mouse_button(int btn, int down) /* btn 1=LMB 2=RMB */
+{
+    uint64_t main_h = w64_user32_main_window();
+    if (main_h && down) post_activation(main_h, "mouse");
+    w64_log("[input] mouse btn=%d down=%d -> main=%#llx", btn, down, (unsigned long long)main_h);
+    w64_user32_key_state(btn, down);
+    uint16_t rf = btn == 1 ? (down ? 0x0001 : 0x0002) : (down ? 0x0004 : 0x0008);
+    w64_user32_raw_mouse(0, 0, rf, 0);
+    uint32_t msg = btn == 1 ? (down ? 0x0201 : 0x0202) : (down ? 0x0204 : 0x0205);
+    w64_user32_post_input(msg, down ? (btn == 1 ? 1 : 2) : 0,
+                          (uint64_t)(uint16_t)g_mx | ((uint64_t)(uint16_t)g_my << 16));
+}
 void w64_user32_key(int vk, int down)
 {
     uint64_t main_h = w64_user32_main_window();
-    if (main_h && g_focus != main_h) {
-        g_focus = main_h;
-        q_post(main_h, 0x001C /* WM_ACTIVATEAPP */, 1, 0);
-        q_post(main_h, 0x0006 /* WM_ACTIVATE */, 1, 0);
-        q_post(main_h, 0x0007 /* WM_SETFOCUS */, 0, 0);
+    if (main_h && down) {
+        /* Re-assert activation (throttled) ahead of the key: if the game's
+         * active flag was never set / was cleared, WM_INPUT for this very
+         * key would be dropped by its WndProc gate. */
+        static uint64_t last_act_ns;
+        uint64_t now = w64_now_ns();
+        if (g_focus != main_h || now - last_act_ns > 2000000000ull) {
+            last_act_ns = now;
+            post_activation(main_h, "key");
+        }
     }
     w64_log("[input] key vk=%#x down=%d -> main=%#llx focus=%#llx", vk, down,
             (unsigned long long)main_h, (unsigned long long)g_focus);
@@ -1545,11 +1600,25 @@ static void *auto_enter_thread(void *arg)
     w64_log("[input] auto-Enter: gave up after 40 pulses enter_dispatched=%u", g_enter_dispatched);
     return NULL;
 }
+static int g_auto_enter_armed;
+/* Input-context bits for the touch overlay's prompt detection:
+ * 1 = mouse cursor shown (menus/dialogs), 2 = profile-create dialog
+ * likely on screen (auto-Enter armed, no profile yet: it prompts
+ * "[Enter] YES [Esc] NO"), 4 = cursor hidden (gameplay). The overlay
+ * shows YES/NO/arrows context buttons for 1|2 and the action cluster
+ * otherwise. */
+int w64_user32_input_context(void)
+{
+    int ctx = w64_user32_cursor_shown() ? 1 : 4;
+    if (g_auto_enter_armed && !profile_exists()) ctx |= 2;
+    return ctx;
+}
 void w64_user32_auto_enter_start(void)
 {
     static int started;
     if (started) return;
     started = 1;
+    g_auto_enter_armed = 1;
     pthread_t th;
     if (!pthread_create(&th, NULL, auto_enter_thread, NULL)) pthread_detach(th);
 }

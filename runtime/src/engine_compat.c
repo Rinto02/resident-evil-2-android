@@ -420,6 +420,13 @@ static void hid_GetHidGuid_(CPU *c)
     RETV();
 }
 
+static void hid_GetAttributes_(CPU *c)
+{   /* HIDD_ATTRIBUTES {ULONG Size; USHORT VendorID, ProductID, VersionNumber} */
+    if (!A(1)) RET(0);
+    wr32(A(1), 12); wr16(A(1) + 4, 0x045E); wr16(A(1) + 6, 0x028E); wr16(A(1) + 8, 0x0114);
+    w64_log("[hid] HidD_GetAttributes -> VID=045e PID=028e (Xbox 360 Controller)");
+    RET(1);
+}
 /* ---- amd_ags_x64.dll (report no AMD driver so RE Engine uses standard D3D11) ---- */
 static void ags_Init5_(CPU *c)
 {
@@ -931,6 +938,8 @@ static void dinput8_Create_(CPU *c) { if (A(3)) wr64(A(3), 0); RET(0x80004001u);
  * safe UMA VRAM budget (50% of physical RAM, clamped to 2..8 GiB) fixes the "0.00 GB" red
  * VRAM warning in Options -> Graphics and unlocks Medium/High texture streaming cleanly. */
 #define FAKE_DISPLAY_DEVINFO 0x53455401ull
+#define FAKE_XUSB_DEVINFO    0x53455402ull
+#define FAKE_ALL_DEVINFO     0x53455403ull
 static const uint8_t kGuidDisplayArrival[16] = {
     0x80, 0x51, 0xa0, 0x1c, 0x99, 0xa6, 0x0a, 0x45,
     0x9a, 0x0c, 0xde, 0x4f, 0xbe, 0x3d, 0xdd, 0x89
@@ -966,6 +975,53 @@ static int setupdi_is_display_guid(const uint8_t *guid)
                     memcmp(guid, kGuidDevClassDisplay, 16) == 0 ||
                     memcmp(guid, kGuidDisplayAdapter, 16) == 0);
 }
+/* Original Xbox 360 controller (wired, VID 045E/PID 028E, IG_00 = XInput
+ * index 0). SOTTR enumerates it three ways, all empty before: XUSB device
+ * interface {EC87F1E3-C13B-4100-B5F7-8B84D54260CB} with enumerator "USB"
+ * (device log: GetClassDevsW -> set=0), HID interface via HidD_GetHidGuid
+ * (was zeroed by a duplicate registration), and all-classes present
+ * devices. With no controller enumerated it prompts for keyboard only and
+ * never polls XInput per frame, however connected XInputGetState says
+ * pad 0 is. The touch overlay drives this same pad internally. */
+static const uint8_t kGuidXusbIface[16] = { /* {ec87f1e3-c13b-4100-b5f7-8b84d54260cb} */
+    0xe3,0xf1,0x87,0xec, 0x3b,0xc1, 0x00,0x41, 0xb5,0xf7, 0x8b,0x84,0xd5,0x42,0x60,0xcb };
+static const uint8_t kGuidHidIface[16] = { /* {4d1e55b2-f16f-11cf-88cb-001111000030} */
+    0xb2,0x55,0x1e,0x4d, 0x6f,0xf1, 0xcf,0x11, 0x88,0xcb, 0x00,0x11,0x11,0x00,0x00,0x30 };
+static const uint8_t kGuidHidClass[16] = { /* {745a17a0-74d3-11d0-b6fe-00a0c90f57da} */
+    0xa0,0x17,0x5a,0x74, 0xd3,0x74, 0xd0,0x11, 0xb6,0xfe, 0x00,0xa0,0xc9,0x0f,0x57,0xda };
+static const uint8_t kGuidXnaClass[16] = { /* {d61ca365-5af4-4486-998b-9db4734c6ca3} XnaComposite */
+    0x65,0xa3,0x1c,0xd6, 0xf4,0x5a, 0x86,0x44, 0x99,0x8b, 0x9d,0xb4,0x73,0x4c,0x6c,0xa3 };
+static const uint8_t kGuidUsbIface[16] = { /* {a5dcbf10-6530-11d2-901f-00c04fb951ed} */
+    0x10,0xbf,0xdc,0xa5, 0x30,0x65, 0xd2,0x11, 0x90,0x1f, 0x00,0xc0,0x4f,0xb9,0x51,0xed };
+static int setupdi_is_pad_guid(const uint8_t *guid)
+{
+    return guid && (memcmp(guid, kGuidXusbIface, 16) == 0 || memcmp(guid, kGuidHidIface, 16) == 0 ||
+                    memcmp(guid, kGuidHidClass, 16) == 0 || memcmp(guid, kGuidXnaClass, 16) == 0 ||
+                    memcmp(guid, kGuidUsbIface, 16) == 0);
+}
+static uint64_t setupdi_classify(const uint8_t *guid, const char *en, uint32_t flags)
+{
+    if (setupdi_is_display_guid(guid) || (en && (strcasestr(en, "DISPLAY") || strcasestr(en, "PCI"))))
+        return FAKE_DISPLAY_DEVINFO;
+    if (setupdi_is_pad_guid(guid) || (en && (strcasestr(en, "USB") || strcasestr(en, "HID") ||
+                                             strcasestr(en, "XUSB"))))
+        return FAKE_XUSB_DEVINFO;
+    (void)flags;
+    return FAKE_ALL_DEVINFO; /* present devices: pad (index 0) + display (1) */
+}
+static void setupdi_fill_devinfo(uint64_t out, int pad)
+{
+    memcpy((uint8_t *)(uintptr_t)out + 4, pad ? kGuidXnaClass : kGuidDevClassDisplay, 16);
+    wr32(out + 20, pad ? 2 : 1);   /* DevInst: 1 display, 2 Xbox pad */
+    wr64(out + 24, 0);
+}
+static int setupdi_dev_is_pad(CPU *c, int devinfo_arg)
+{
+    uint64_t d = w64_arg(c, devinfo_arg);
+    if (d && rd32(d + 20) == 2) return 1;
+    if (d && rd32(d + 20) == 1) return 0;
+    return A(0) == FAKE_XUSB_DEVINFO;
+}
 static void setupdi_log_guid(const char *what, CPU *c, const uint8_t *guid, const char *enumerator, uint32_t flags)
 {
     static unsigned n;
@@ -986,49 +1042,48 @@ static void setupdi_GetClassDevsW_(CPU *c)
     const uint8_t *guid = AP(0);
     char *en = A(1) ? w16_to_utf8(AW(1), -1) : NULL;
     setupdi_log_guid("GetClassDevsW", c, guid, en, AU(3));
-    int display = setupdi_is_display_guid(guid) ||
-                  (en && (strcasestr(en, "DISPLAY") || strcasestr(en, "PCI"))) ||
-                  (!guid && (AU(3) & 4u /* DIGCF_ALLCLASSES */));
+    uint64_t set = setupdi_classify(guid, en, AU(3));
     free(en);
-    if (display) RET(FAKE_DISPLAY_DEVINFO);
-    RET(0);
+    RET(set);
 }
 static void setupdi_GetClassDevsExW_(CPU *c)
 {   /* (guid, enumerator, hwnd, flags, devInfoSet, machine, reserved): same set */
     const uint8_t *guid = AP(0);
     char *en = A(1) ? w16_to_utf8(AW(1), -1) : NULL;
     setupdi_log_guid("GetClassDevsExW", c, guid, en, AU(3));
-    int display = setupdi_is_display_guid(guid) || (en && strcasestr(en, "DISPLAY"));
+    uint64_t set = setupdi_classify(guid, en, AU(3));
     free(en);
-    if (display) RET(FAKE_DISPLAY_DEVINFO);
-    RET(0);
+    RET(set);
 }
 static void setupdi_GetClassDevsExA_(CPU *c)
 {
     const uint8_t *guid = AP(0);
     setupdi_log_guid("GetClassDevsExA", c, guid, A(1) ? AS(1) : NULL, AU(3));
-    if (setupdi_is_display_guid(guid) || (A(1) && strcasestr(AS(1), "DISPLAY"))) RET(FAKE_DISPLAY_DEVINFO);
-    RET(0);
+    RET(setupdi_classify(guid, A(1) ? AS(1) : NULL, AU(3)));
 }
 static void setupdi_EnumDeviceInfo_(CPU *c)
 {
     /* (hDevInfo, memberIndex, pDevInfoData) SP_DEVINFO_DATA: cbSize, ClassGuid, DevInst, Reserved */
-    if (A(0) != FAKE_DISPLAY_DEVINFO || AU(1) != 0 || !A(2)) {
-        w64_set_last_error(259); RET(0);
-    }
-    memcpy((uint8_t *)AP(2) + 4, kGuidDevClassDisplay, 16);
-    wr32(A(2) + 20, 1);
-    wr64(A(2) + 24, 0);
-    RET(1);
+    if (!A(2)) { w64_set_last_error(259); RET(0); }
+    if (A(0) == FAKE_DISPLAY_DEVINFO && AU(1) == 0) { setupdi_fill_devinfo(A(2), 0); RET(1); }
+    if (A(0) == FAKE_XUSB_DEVINFO && AU(1) == 0) { setupdi_fill_devinfo(A(2), 1); RET(1); }
+    if (A(0) == FAKE_ALL_DEVINFO && AU(1) < 2) { setupdi_fill_devinfo(A(2), AU(1) == 0); RET(1); }
+    w64_set_last_error(259); RET(0);
 }
 static void setupdi_GetDeviceInstanceIdW_(CPU *c)
 {
-    static const uint16_t kId[] = { 'P','C','I','\\','V','E','N','_','5','1','4','3','&','D','E','V','_','4','4','0','3','0','0','0','0','&','S','U','B','S','Y','S','_','0','0','0','0','0','0','0','0','&','R','E','V','_','0','0',0 };
-    uint32_t need = (uint32_t)(sizeof(kId) / 2);
-    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
+    static const uint16_t kIdDisp[] = { 'P','C','I','\\','V','E','N','_','5','1','4','3','&','D','E','V','_','4','4','0','3','0','0','0','0','&','S','U','B','S','Y','S','_','0','0','0','0','0','0','0','0','&','R','E','V','_','0','0',0 };
+    static const char kIdPad[] = "USB\\VID_045E&PID_028E&IG_00\\6&12345678&0&0000";
+    int pad = setupdi_dev_is_pad(c, 1);
+    uint16_t kIdPadW[64]; size_t pi = 0;
+    for (const char *q = kIdPad; *q && pi < 63; q++) kIdPadW[pi++] = (uint8_t)*q;
+    kIdPadW[pi] = 0;
+    const uint16_t *kId = pad ? kIdPadW : kIdDisp;
+    uint32_t need = pad ? (uint32_t)(pi + 1) : (uint32_t)(sizeof(kIdDisp) / 2);
+    if (A(0) != FAKE_DISPLAY_DEVINFO && A(0) != FAKE_XUSB_DEVINFO && A(0) != FAKE_ALL_DEVINFO) RET(0);
     if (A(3)) wr32(A(3), need);
     if (!A(2) || AU(4) < need) { w64_set_last_error(122); RET(0); }
-    memcpy(AP(2), kId, sizeof(kId));
+    memcpy(AP(2), kId, need * 2);
     RET(1);
 }
 static void setupdi_EnumDeviceInterfaces_(CPU *c)
@@ -1036,28 +1091,36 @@ static void setupdi_EnumDeviceInterfaces_(CPU *c)
     /* (hDevInfo, pDevInfoData, pInterfaceClassGuid, memberIndex, pInterfaceData) */
     setupdi_log_guid("EnumDeviceInterfaces", c, AP(2), NULL, AU(3));
     w64_log("[setupdi] EnumDeviceInterfaces set=%#llx index=%u", (unsigned long long)A(0), AU(3));
-    if (A(0) != FAKE_DISPLAY_DEVINFO || AU(3) != 0) RET(0);
+    if (AU(3) != 0) { w64_set_last_error(259); RET(0); }
     uint8_t *out = (uint8_t *)AP(4);
     if (out) {
-        memcpy(out + 4, kGuidDisplayArrival, 16);
+        const uint8_t *g = AP(2) ? AP(2) : (A(0) == FAKE_XUSB_DEVINFO ? kGuidXusbIface : kGuidDisplayArrival);
+        memcpy(out + 4, g, 16);
         wr32((uint64_t)(uintptr_t)(out + 20), 1); /* SPINT_ACTIVE */
+        wr64((uint64_t)(uintptr_t)(out + 24), setupdi_is_pad_guid(g) ? 2 : 1); /* Reserved: DevInst tag */
     }
     RET(1);
 }
 static void setupdi_GetDeviceInterfaceDetailW_(CPU *c)
 {
     /* (hDevInfo, pIfData, pDetail, detailSize, pReqSize, pDevInfoData) */
-    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
-    static const uint16_t kDevPath[] = { '\\','\\','?','\\','D','I','S','P','L','A','Y','1',0 };
-    uint32_t need = 4u + (uint32_t)sizeof(kDevPath);
+    const uint8_t *ig = A(1) ? (const uint8_t *)AP(1) + 4 : NULL;
+    int pad = setupdi_is_pad_guid(ig) || A(0) == FAKE_XUSB_DEVINFO ||
+              (A(1) && rd64(A(1) + 24) == 2);
+    int hid = ig && memcmp(ig, kGuidHidIface, 16) == 0;
+    const char *path = pad
+        ? (hid ? "\\\\?\\HID#VID_045E&PID_028E&IG_00#6&12345678&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+               : "\\\\?\\USB#VID_045E&PID_028E&IG_00#6&12345678&0&0000#{ec87f1e3-c13b-4100-b5f7-8b84d54260cb}")
+        : "\\\\?\\DISPLAY1";
+    uint32_t need = 4u + (uint32_t)(strlen(path) + 1) * 2;
     if (A(4)) wr32(A(4), need);
     uint64_t devinfo = w64_arg(c, 5);
-    if (devinfo) {
-        memcpy((uint8_t *)(uintptr_t)devinfo + 4, kGuidDisplayArrival, 16);
-        wr32(devinfo + 20, 1); /* DevInst */
-    }
-    if (!A(2) || AU(3) < need) RET(0);
-    memcpy((uint8_t *)AP(2) + 4, kDevPath, sizeof(kDevPath));
+    if (devinfo) setupdi_fill_devinfo(devinfo, pad);
+    if (!A(2) || AU(3) < need) { w64_set_last_error(122); RET(0); }
+    uint16_t *out = (uint16_t *)((uint8_t *)AP(2) + 4);
+    for (size_t i = 0; path[i]; i++) out[i] = (uint8_t)path[i];
+    out[strlen(path)] = 0;
+    w64_log("[setupdi] GetDeviceInterfaceDetailW -> %s", path);
     RET(1);
 }
 /* SPDRP_* property table for the fake display adapter. Verified against the
@@ -1096,16 +1159,36 @@ static const char *setupdi_prop_string(uint32_t prop, uint32_t *reg_type)
     default: return NULL;
     }
 }
+static const char *setupdi_pad_prop_string(uint32_t prop, uint32_t *reg_type)
+{
+    *reg_type = 1;
+    switch (prop) {
+    case 0:  return "Xbox 360 Controller for Windows";   /* DEVICEDESC */
+    case 1:  *reg_type = 7;
+             return "USB\\VID_045E&PID_028E&IG_00\0USB\\VID_045E&PID_028E\0";
+    case 2:  *reg_type = 7;
+             return "USB\\Class_FF&SubClass_5D&Prot_01\0USB\\Class_FF&SubClass_5D\0USB\\Class_FF\0";
+    case 4:  return "xusb22";                            /* SERVICE */
+    case 7:  return "XnaComposite";                      /* CLASS */
+    case 8:  return "{d61ca365-5af4-4486-998b-9db4734c6ca3}";
+    case 9:  return "{d61ca365-5af4-4486-998b-9db4734c6ca3}\\0000";
+    case 11: return "Microsoft";                         /* MFG */
+    case 12: return "Xbox 360 Controller for Windows";   /* FRIENDLYNAME */
+    case 13: return "Port_#0001.Hub_#0001";
+    default: return NULL;
+    }
+}
 static void setupdi_GetDeviceRegistryPropertyW_(CPU *c)
 {
     /* (hDevInfo, pDevInfoData, prop, pRegDataType, pBuf, bufSize, pReqSize) */
     static unsigned n;
     uint32_t reg_type = 1;
-    const char *val = setupdi_prop_string(AU(2), &reg_type);
+    const char *val = setupdi_dev_is_pad(c, 1) ? setupdi_pad_prop_string(AU(2), &reg_type)
+                                               : setupdi_prop_string(AU(2), &reg_type);
     if (n++ < 60) w64_log("[setupdi] GetDeviceRegistryPropertyW set=%#llx prop=%u bufSize=%u -> %s from %#llx",
                           (unsigned long long)A(0), AU(2), AU(5), val ? val : "(none)",
                           (unsigned long long)rd64(c->rsp));
-    if (A(0) != FAKE_DISPLAY_DEVINFO || !val) { w64_set_last_error(13); RET(0); }
+    if ((A(0) != FAKE_DISPLAY_DEVINFO && A(0) != FAKE_XUSB_DEVINFO && A(0) != FAKE_ALL_DEVINFO) || !val) { w64_set_last_error(13); RET(0); }
     /* MULTI_SZ strings above carry embedded NULs + a final empty string. */
     size_t chars = strlen(val) + 1;
     if (reg_type == 7) { const char *p = val; chars = 0; while (*p) { size_t l = strlen(p) + 1; chars += l; p += l; } chars += 1; }
@@ -1121,11 +1204,12 @@ static void setupdi_GetDeviceRegistryPropertyA_(CPU *c)
 {
     static unsigned n;
     uint32_t reg_type = 1;
-    const char *val = setupdi_prop_string(AU(2), &reg_type);
+    const char *val = setupdi_dev_is_pad(c, 1) ? setupdi_pad_prop_string(AU(2), &reg_type)
+                                               : setupdi_prop_string(AU(2), &reg_type);
     if (n++ < 60) w64_log("[setupdi] GetDeviceRegistryPropertyA set=%#llx prop=%u bufSize=%u -> %s from %#llx",
                           (unsigned long long)A(0), AU(2), AU(5), val ? val : "(none)",
                           (unsigned long long)rd64(c->rsp));
-    if (A(0) != FAKE_DISPLAY_DEVINFO || !val) { w64_set_last_error(13); RET(0); }
+    if ((A(0) != FAKE_DISPLAY_DEVINFO && A(0) != FAKE_XUSB_DEVINFO && A(0) != FAKE_ALL_DEVINFO) || !val) { w64_set_last_error(13); RET(0); }
     size_t chars = strlen(val) + 1;
     if (reg_type == 7) { const char *p = val; chars = 0; while (*p) { size_t l = strlen(p) + 1; chars += l; p += l; } chars += 1; }
     if (A(3)) wr32(A(3), reg_type);
@@ -1136,34 +1220,38 @@ static void setupdi_GetDeviceRegistryPropertyA_(CPU *c)
 }
 static void setupdi_GetDeviceInstanceIdA_(CPU *c)
 {
-    static const char kId[] = "PCI\\VEN_5143&DEV_44030000&SUBSYS_00000000&REV_00";
-    w64_log("[setupdi] GetDeviceInstanceIdA set=%#llx", (unsigned long long)A(0));
-    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
-    if (A(3)) wr32(A(3), (uint32_t)sizeof(kId));
-    if (!A(2) || AU(4) < sizeof(kId)) { w64_set_last_error(122); RET(0); }
-    memcpy(AP(2), kId, sizeof(kId));
+    const char *kId = setupdi_dev_is_pad(c, 1) ? "USB\\VID_045E&PID_028E&IG_00\\6&12345678&0&0000"
+                                               : "PCI\\VEN_5143&DEV_44030000&SUBSYS_00000000&REV_00";
+    w64_log("[setupdi] GetDeviceInstanceIdA set=%#llx -> %s", (unsigned long long)A(0), kId);
+    if (A(0) != FAKE_DISPLAY_DEVINFO && A(0) != FAKE_XUSB_DEVINFO && A(0) != FAKE_ALL_DEVINFO) RET(0);
+    if (A(3)) wr32(A(3), (uint32_t)strlen(kId) + 1);
+    if (!A(2) || AU(4) < strlen(kId) + 1) { w64_set_last_error(122); RET(0); }
+    memcpy(AP(2), kId, strlen(kId) + 1);
     RET(1);
 }
 static void setupdi_GetDeviceInterfaceDetailA_(CPU *c)
 {
-    static const char kDevPath[] = "\\\\?\\DISPLAY1";
-    uint32_t need = 4u + (uint32_t)sizeof(kDevPath);
-    w64_log("[setupdi] GetDeviceInterfaceDetailA set=%#llx size=%u", (unsigned long long)A(0), AU(3));
-    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
+    const uint8_t *ig = A(1) ? (const uint8_t *)AP(1) + 4 : NULL;
+    int pad = setupdi_is_pad_guid(ig) || A(0) == FAKE_XUSB_DEVINFO || (A(1) && rd64(A(1) + 24) == 2);
+    const char *kDevPath = pad
+        ? "\\\\?\\USB#VID_045E&PID_028E&IG_00#6&12345678&0&0000#{ec87f1e3-c13b-4100-b5f7-8b84d54260cb}"
+        : "\\\\?\\DISPLAY1";
+    uint32_t need = 4u + (uint32_t)strlen(kDevPath) + 1;
+    w64_log("[setupdi] GetDeviceInterfaceDetailA set=%#llx size=%u -> %s", (unsigned long long)A(0), AU(3), kDevPath);
     if (A(4)) wr32(A(4), need);
-    if (!A(2) || AU(3) < need) RET(0);
-    memcpy((uint8_t *)AP(2) + 4, kDevPath, sizeof(kDevPath));
+    if (w64_arg(c, 5)) setupdi_fill_devinfo(w64_arg(c, 5), pad);
+    if (!A(2) || AU(3) < need) { w64_set_last_error(122); RET(0); }
+    memcpy((uint8_t *)AP(2) + 4, kDevPath, strlen(kDevPath) + 1);
     RET(1);
 }
 static void setupdi_OpenDeviceInfo_(CPU *c)
 {   /* (devInfoSet, instanceId, hwnd, flags, devInfoData) */
     w64_log("[setupdi] OpenDeviceInfo set=%#llx flags=0x%x from %#llx",
             (unsigned long long)A(0), AU(3), (unsigned long long)rd64(c->rsp));
-    if (A(0) != FAKE_DISPLAY_DEVINFO) RET(0);
-    if (w64_arg(c, 4)) {
-        memcpy((uint8_t *)(uintptr_t)w64_arg(c, 4) + 4, kGuidDevClassDisplay, 16);
-        wr32(w64_arg(c, 4) + 20, 1);
-    }
+    char *iid = A(1) ? w16_to_utf8(AW(1), -1) : NULL;
+    int pad = iid && (strcasestr(iid, "VID_045E") || strcasestr(iid, "USB"));
+    free(iid);
+    if (w64_arg(c, 4)) setupdi_fill_devinfo(w64_arg(c, 4), pad);
     RET(1);
 }
 static void d3dkmt_OpenAdapterFromDeviceName_(CPU *c)
@@ -1287,7 +1375,7 @@ static const w64_export_t engine_compat_exports[] = {
     R("SETUPAPI.dll", "SetupDiOpenDeviceInfoW", setupdi_OpenDeviceInfo_),
     R("SETUPAPI.dll", "SetupDiOpenDeviceInfoA", setupdi_OpenDeviceInfo_),
     R("HID.DLL", "HidD_GetHidGuid", hid_GetHidGuid_),
-    R("HID.DLL", "HidD_GetAttributes", ret_zero_),
+    R("HID.DLL", "HidD_GetAttributes", hid_GetAttributes_),
     R("HID.DLL", "HidD_GetPreparsedData", ret_zero_),
     R("HID.DLL", "HidD_FreePreparsedData", ret_one_),
     R("HID.DLL", "HidP_GetCaps", ret_zero_),

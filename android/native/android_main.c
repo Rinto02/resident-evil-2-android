@@ -546,6 +546,20 @@ JNIEXPORT jstring JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeHudBadge(
     return (*env)->NewStringUTF(env, badge);
 }
 
+JNIEXPORT jint JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeInputContext(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    extern int w64_user32_input_context(void);
+    return w64_user32_input_context();
+}
+
+JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeMouseButton(JNIEnv *env, jclass cls, jint btn, jboolean down)
+{
+    (void)env; (void)cls;
+    extern void w64_user32_mouse_button(int btn, int down);
+    w64_user32_mouse_button((int)btn, down ? 1 : 0);
+}
+
 JNIEXPORT void JNICALL Java_ch_plum_sottrrecomp_SottrActivity_nativeKey(JNIEnv *env, jclass cls, jint vk, jboolean down)
 {
     (void)env; (void)cls;

@@ -143,7 +143,18 @@ static void GetDeviceCaps_(CPU *c)
     RET(r);
 }
 static void iphlp_none(CPU *c) { RET(232); }              /* ERROR_NO_DATA */
-static void HidD_GetHidGuid_(CPU *c) { memset(AP(0), 0, 16); RETV(); }
+static void HidD_GetHidGuid_(CPU *c)
+{
+    /* {4D1E55B2-F16F-11CF-88CB-001111000030}. This registration wins over
+     * engine_compat.c's (constructor 102 < 104, first match wins); the old
+     * zero GUID made the game enumerate SetupDi with a zero class GUID,
+     * get no devices, and conclude no controller/HID exists. */
+    static const uint8_t guid[16] = {
+        0xb2,0x55,0x1e,0x4d, 0x6f,0xf1, 0xcf,0x11, 0x88,0xcb, 0x00,0x11,0x11,0x00,0x00,0x30
+    };
+    if (A(0)) memcpy(AP(0), guid, 16);
+    RETV();
+}
 /* an empty device list: Unity re-polls its XInput pads after walking it (a failure skips that) */
 static void SetupDiGetClassDevsA_(CPU *c)
 {
@@ -169,8 +180,9 @@ static void SetupDiGetClassDevsA_(CPU *c)
     }
     for (int i = 0; i < 3; i++)
         if (guid && memcmp(guid, kDisplayGuids[i], 16) == 0) RET(0x53455401u);
-    if (A(1) && strcasestr(AS(1), "DISPLAY")) RET(0x53455401u);
-    RET(0x5E7D0001u);
+    if (A(1) && (strcasestr(AS(1), "DISPLAY") || strcasestr(AS(1), "PCI"))) RET(0x53455401u);
+    if (A(1) && (strcasestr(AS(1), "USB") || strcasestr(AS(1), "HID"))) RET(0x53455402u);
+    RET(0x53455403u); /* all present devices (Xbox pad + display), never an invalid set */
 }
 static void SetupDiEnum_(CPU *c)
 {
@@ -1055,7 +1067,7 @@ static const w64_export_t more_exports[] = {
     { "IPHLPAPI.DLL", "GetIfEntry", iphlp_none },
     { "HID.DLL", "HidD_GetHidGuid", HidD_GetHidGuid_ },
     { "SETUPAPI.dll", "SetupDiGetClassDevsA", SetupDiGetClassDevsA_ },
-    { "SETUPAPI.dll", "SetupDiEnumDeviceInfo", SetupDiEnum_ }, { "SETUPAPI.dll", "SetupDiDestroyDeviceInfoList", Ok1_ },
+    { "SETUPAPI.dll", "SetupDiDestroyDeviceInfoList", Ok1_ }, /* EnumDeviceInfo: engine_compat (all sets) */
     { "IMM32.dll", "ImmGetContext", ret0 }, { "IMM32.dll", "ImmReleaseContext", Ok1_ },
     { "IMM32.dll", "ImmAssociateContext", ret0 }, { "IMM32.dll", "ImmAssociateContextEx", Ok1_ },
     { "IMM32.dll", "ImmGetCompositionStringW", ret0 }, { "IMM32.dll", "ImmGetConversionStatus", ret0 },

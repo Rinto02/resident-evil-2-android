@@ -121,6 +121,8 @@ public class SottrActivity extends SDLActivity {
     static native void nativeTap(float x, float y);
     static native void nativeLook(float dx, float dy);
     static native void nativeKey(int vk, boolean down);
+    static native int nativeInputContext();
+    static native void nativeMouseButton(int btn, boolean down);
     static native long[] nativeBootStats();
     static native long[] nativeHudStats();
     static native String nativeHudBadge();

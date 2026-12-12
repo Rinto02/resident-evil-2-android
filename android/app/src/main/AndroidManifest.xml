@@ -13,7 +13,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:appCategory="game"
-        android:extractNativeLibs="true"
+        android:extractNativeLibs="false"
         android:largeHeap="true"
         android:allowNativeHeapPointerTagging="false"
         android:hardwareAccelerated="true"

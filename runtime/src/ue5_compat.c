@@ -1458,10 +1458,20 @@ static void wistream_readsome_(CPU *c)
 /* Diagnostics: the profile step retries _Fiopen forever; log the first opens and every failure. */
 static void fiopen_log(const char *win, const char *host, const char *m, FILE *fp, int en)
 {
-    static unsigned n;
-    if (fp && n >= 60) return;
-    if (!fp && n >= 400) return;
-    n++;
+    static unsigned nok, nfail, nsave; static int maxsave;
+    int write = m && (strchr(m, 'w') || strchr(m, 'a') || strchr(m, '+'));
+    /* saveN.dat probing: count it, report only the highest N reached. */
+    const char *b = strrchr(win, '\\'); b = b ? b + 1 : win;
+    if (!fp && !strncmp(b, "save", 4) && isdigit((unsigned char)b[4])) {
+        int n = atoi(b + 4); nsave++;
+        if (n > maxsave) maxsave = n;
+        if (nsave == 1 || (nsave % 100) == 0)
+            w64_log("[fiopen] saveN.dat probes=%u highest=%d (last '%s')", nsave, maxsave, win);
+        return;
+    }
+    if (fp && !write && nok >= 60) return;
+    if (!fp && nfail >= 200) return;
+    if (fp) nok++; else nfail++;
     if (fp) w64_log("[fiopen] '%s' -> '%s' mode=%s ok", win, host, m);
     else w64_log("[fiopen] '%s' -> '%s' mode=%s FAILED errno=%d (%s)", win, host, m, en, strerror(en));
 }

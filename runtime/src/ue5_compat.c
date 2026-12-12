@@ -617,8 +617,10 @@ static void sb_snextc_(CPU *c)
 static void sb_xsgetn_(CPU *c)
 {
     uint64_t s = A(0), dst = A(1); int64_t cnt = (int64_t)A(2);
-    uint64_t gp = s ? rd64(s + 0x38) : 0, gc = s ? rd64(s + 0x50) : 0;
-    if (gp && gc && cnt > 0 && dst) {
+    int64_t got = 0;
+    if (!s || !dst || cnt <= 0) RET(0);
+    uint64_t gp = rd64(s + 0x38), gc = rd64(s + 0x50);
+    if (gp && gc) {
         int32_t avail = (int32_t)rd32(gc);
         int64_t n = cnt < avail ? cnt : avail;
         if (n > 0) {
@@ -626,12 +628,11 @@ static void sb_xsgetn_(CPU *c)
             memcpy((void *)(uintptr_t)dst, (const void *)(uintptr_t)p, (size_t)n);
             wr64(gp, p + (uint64_t)n);
             wr32(gc, (uint32_t)(avail - (int32_t)n));
-            RET((uint64_t)n);
+            got = n;
         }
     }
-    /* Empty get area: pull through uflow (filebuf reads the file). Returning
-     * 0 here made istream::read see an empty profile.dat. */
-    int64_t got = 0;
+    /* Remainder (or empty get area): pull through uflow like MSVC's xsgetn, so a
+     * partly buffered read does not return short and set failbit in istream::read. */
     while (got < cnt) {
         int ch = sbn_sbumpc_impl(c, s);
         if (ch == -1) break;

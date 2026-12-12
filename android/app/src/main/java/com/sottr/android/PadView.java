@@ -358,8 +358,13 @@ public class PadView extends View {
             fill.setColor(down ? argb(130, 255, 255, 255) : argb(46, 0, 0, 0));
             RectF r = b.r;
             if (b.bits == LT || b.bits == RT || b.bits == LB || b.bits == RB) {
-                cv.drawRoundRect(r, r.height() * 0.28f, r.height() * 0.28f, fill);
-                cv.drawRoundRect(r, r.height() * 0.28f, r.height() * 0.28f, stroke);
+                // Shoulders are rectangles, not circles (user 2026-12-12):
+                // wide rect, only slightly rounded corners.
+                float cr = r.height() * 0.12f;
+                RectF rect = new RectF(r);
+                rect.inset(-r.width() * 0.14f, r.height() * 0.10f); // wider than tall
+                cv.drawRoundRect(rect, cr, cr, fill);
+                cv.drawRoundRect(rect, cr, cr, stroke);
             } else {
                 cv.drawOval(r, fill);
                 cv.drawOval(r, stroke);
@@ -392,6 +397,10 @@ public class PadView extends View {
                 for (int i = 9; i <= 11; i++) g.union(btns[i].r);
                 g.inset(-6, -6);
                 cv.drawRoundRect(g, g.height() * 0.25f, g.height() * 0.25f, ring);
+            } else if (selected <= 3) {
+                RectF r = new RectF(btns[selected].r);
+                r.inset(-r.width() * 0.14f - 6, r.height() * 0.10f - 6);
+                cv.drawRoundRect(r, r.height() * 0.12f, r.height() * 0.12f, ring);
             } else cv.drawOval(btns[selected].r, ring);
         }
     }

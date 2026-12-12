@@ -73,8 +73,8 @@ public class PadView extends View {
     private int selected = -1; // btn index, -1 = stick
     private float stickFx = -1, stickFy = -1, stickSize = 1f, defStickR;
     private float dragOffX, dragOffY, pinchDist;
-    // Editor group drag: D-pad (btns 8..11) is bound as one cross and
-    // linked to the joystick, so the whole left cluster moves together.
+    // Editor group drag: D-pad (btns 8..11) is bound as one cross.
+    // The joystick is separate: drag/resize each independently.
     private float dragStartX, dragStartY, snapStickX, snapStickY;
     private final float[] snapX = new float[16], snapY = new float[16];
     private boolean dpadNormalized;
@@ -201,15 +201,16 @@ public class PadView extends View {
     private int alpha(int a) { return Math.max(0, Math.min(255, Math.round(a * opacity))); }
     private int argb(int a, int r, int g, int b) { return Color.argb(alpha(a), r, g, b); }
     public void setEditMode(boolean e) { editMode = e; shown = true; invalidate(); }
-    public String selectedName() { return (selected < 0 || isDpad(selected)) ? "Joystick + D-Pad" : btns[selected].id; }
+    public String selectedName() { return selected < 0 ? "Joystick" : isDpad(selected) ? "D-Pad" : btns[selected].id; }
     public float getOpacity() { return opacity; }
     public void setOpacity(float o) { opacity = Math.max(0.2f, Math.min(1f, o)); invalidate(); }
     public void adjustSelectedSize(float f) {
-        if (selected < 0 || isDpad(selected)) {
-            // Joystick + D-pad are one linked cluster: resizing either
-            // scales the stick and all four D-pad buttons (and the
-            // cross spacing) together, never one D-pad button alone.
+        if (selected < 0) {
+            // Joystick only: D-pad size/position untouched.
             stickSize = Math.max(0.4f, Math.min(2.2f, stickSize * f));
+        } else if (isDpad(selected)) {
+            // D-pad only: all four buttons + cross spacing scale
+            // together, never one button alone, joystick untouched.
             float cx = 0, cy = 0;
             for (int i = 8; i <= 11; i++) { cx += btns[i].r.centerX(); cy += btns[i].r.centerY(); }
             cx /= 4f; cy /= 4f;
@@ -310,10 +311,10 @@ public class PadView extends View {
         place(5, fx - fd, fy, fr);                          // X
         place(6, fx + fd, fy, fr);                          // B
         place(7, fx, fy + fd, fr);                          // A
-        // D-pad cross where L3 used to be, a little higher, centred
-        // exactly over the left joystick (same centre x) so the two
-        // match as one left cluster.
-        float dx = stickCx, dy = h - u * 5.95f, dr = u * 0.58f, dd = u * 1.02f;
+        // D-pad cross where L3 used to be, a little higher. Default
+        // anchor is fixed (not the joystick centre) so moving or
+        // resizing the joystick never drags the D-pad with it.
+        float dx = u * 2.45f, dy = h - u * 5.95f, dr = u * 0.58f, dd = u * 1.02f;
         place(8, dx, dy - dd, dr); place(9, dx, dy + dd, dr);
         place(10, dx - dd, dy, dr); place(11, dx + dd, dy, dr);
         // Stick clicks on the same bottom level, mirror-symmetric:
@@ -389,10 +390,11 @@ public class PadView extends View {
             Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
             ring.setStyle(Paint.Style.STROKE); ring.setStrokeWidth(4f);
             ring.setColor(Color.argb(255, 232, 178, 84));
-            if (selected < 0 || isDpad(selected)) {
-                // Linked cluster: ring the joystick and the whole
-                // D-pad cross so it reads as one bound group.
+            if (selected < 0) {
+                // Joystick only.
                 cv.drawCircle(stickCx, stickCy, stickR + 6, ring);
+            } else if (isDpad(selected)) {
+                // D-pad group only: ring the whole cross.
                 RectF g = new RectF(btns[8].r);
                 for (int i = 9; i <= 11; i++) g.union(btns[i].r);
                 g.inset(-6, -6);
@@ -484,11 +486,13 @@ public class PadView extends View {
             invalidate();
         } else if (a == MotionEvent.ACTION_MOVE) {
             float dx = x - dragStartX, dy = y - dragStartY;
-            if (selected < 0 || isDpad(selected)) {
-                // Bound group: joystick + all four D-pad buttons move
-                // together, cross shape and stick offset preserved.
+            if (selected < 0) {
+                // Joystick only: D-pad stays where it is.
                 stickFx = clamp01((snapStickX + dx) / lastW);
                 stickFy = clamp01((snapStickY + dy) / lastH);
+            } else if (isDpad(selected)) {
+                // Bound group: all four D-pad buttons move together,
+                // cross shape preserved, joystick stays where it is.
                 for (int i = 8; i <= 11; i++) {
                     btns[i].customFx = clamp01((snapX[i] + dx) / lastW);
                     btns[i].customFy = clamp01((snapY[i] + dy) / lastH);

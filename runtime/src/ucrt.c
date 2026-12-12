@@ -444,12 +444,13 @@ static void ucrt_fopen_s_(CPU *c)
     wr64(out, (uint64_t)(uintptr_t)f);
     RET(f ? 0 : (uint32_t)errno);
 }
-static void ucrt_fclose_(CPU *c) { FILE *f = ucrt_fp(A(0)); RET((uint32_t)(f && f != stdin && f != stdout && f != stderr ? fclose(f) : 0)); }
+extern FILE *w64_trace_fp; void w64_trace_op(const char *, long, long, long);
+static void ucrt_fclose_(CPU *c) { FILE *f = ucrt_fp(A(0)); if (f && f == w64_trace_fp) { w64_trace_op("fclose", 0, 0, 0); w64_trace_fp = NULL; } RET((uint32_t)(f && f != stdin && f != stdout && f != stderr ? fclose(f) : 0)); }
 static void ucrt_fflush_(CPU *c) { FILE *f = A(0) ? ucrt_fp(A(0)) : NULL; RET((uint32_t)fflush(f)); }
-static void ucrt_fread_(CPU *c) { FILE *f = ucrt_fp(A(3)); RET(f ? fread(AP(0), (size_t)A(1), (size_t)A(2), f) : 0); }
+static void ucrt_fread_(CPU *c) { FILE *f = ucrt_fp(A(3)); size_t r = f ? fread(AP(0), (size_t)A(1), (size_t)A(2), f) : 0; if (f && f == w64_trace_fp) w64_trace_op("fread", (long)A(1), (long)A(2), (long)r); RET(r); }
 static void ucrt_fwrite_(CPU *c) { FILE *f = ucrt_fp(A(3)); RET(f ? fwrite(AP(0), (size_t)A(1), (size_t)A(2), f) : 0); }
-static void ucrt_fseeki64_(CPU *c) { FILE *f = ucrt_fp(A(0)); RET((uint32_t)(f ? fseeko(f, (off_t)(int64_t)A(1), AI(2)) : -1)); }
-static void ucrt_ftell_(CPU *c) { FILE *f = ucrt_fp(A(0)); RET((uint64_t)(f ? ftello(f) : -1)); }
+static void ucrt_fseeki64_(CPU *c) { FILE *f = ucrt_fp(A(0)); int r = f ? fseeko(f, (off_t)(int64_t)A(1), AI(2)) : -1; if (f && f == w64_trace_fp) w64_trace_op("fseek", (long)A(1), AI(2), r); RET((uint32_t)r); }
+static void ucrt_ftell_(CPU *c) { FILE *f = ucrt_fp(A(0)); long r = f ? (long)ftello(f) : -1; if (f && f == w64_trace_fp) w64_trace_op("ftell", 0, 0, r); RET((uint64_t)r); }
 static void ucrt_fgets_(CPU *c) { FILE *f = ucrt_fp(A(2)); RET((uint64_t)(uintptr_t)(f ? fgets(AP(0), AI(1), f) : NULL)); }
 static void ucrt_fputs_(CPU *c) { FILE *f = ucrt_fp(A(1)); RET((uint32_t)(f ? fputs(AS(0), f) : -1)); }
 static void ucrt_fputc_(CPU *c) { FILE *f = ucrt_fp(A(1)); RET((uint32_t)(f ? fputc(AI(0), f) : -1)); }

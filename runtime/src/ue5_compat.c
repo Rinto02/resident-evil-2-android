@@ -1465,6 +1465,14 @@ static void wistream_readsome_(CPU *c)
     if (self) wr64(self + 8, (uint64_t)n);
     RET((uint64_t)n);
 }
+FILE *w64_trace_fp; /* profile.dat stream being traced (read ops logged by ucrt shims) */
+unsigned w64_trace_n;
+void w64_trace_op(const char *what, long a, long b, long r)
+{
+    if (w64_trace_n >= 120) return;
+    w64_trace_n++;
+    w64_log("[profile-io] %s(%ld,%ld) -> %ld", what, a, b, r);
+}
 /* Diagnostics: the profile step retries _Fiopen forever; log the first opens and every failure. */
 static void fiopen_log(const char *win, const char *host, const char *m, FILE *fp, int en)
 {
@@ -1481,6 +1489,21 @@ static void fiopen_log(const char *win, const char *host, const char *m, FILE *f
     }
     if (!strcmp(b, "profile.dat")) {
         w64_log("[fiopen] profile.dat '%s' -> '%s' mode=%s %s errno=%d", win, host, m, fp ? "ok" : "FAILED", en);
+        if (fp) {
+            static int dumped;
+            w64_trace_fp = fp;
+            if (!dumped) {
+                dumped = 1;
+                FILE *d = fopen(host, "rb");
+                if (d) {
+                    unsigned char buf[48]; size_t n = fread(buf, 1, sizeof buf, d);
+                    fseek(d, 0, SEEK_END); long sz = ftell(d); fclose(d);
+                    char hx[110]; size_t k = 0;
+                    for (size_t i = 0; i < n && k + 3 < sizeof hx; i++) k += (size_t)snprintf(hx + k, sizeof hx - k, "%02x", buf[i]);
+                    w64_log("[profile-io] file size %ld, first %zu bytes: %s", sz, n, hx);
+                }
+            }
+        }
         return;
     }
     if (fp && !write && nok >= 60) return;
@@ -1888,7 +1911,8 @@ static void u_wfopen_(CPU *c)
 static void u_fseek_(CPU *c) { FILE *f = w64_ucrt_fp(A(0)); RET((uint32_t)(f ? fseeko(f, (off_t)(int32_t)AI(1), AI(2)) : -1)); }
 static void u_feof_(CPU *c) { FILE *f = w64_ucrt_fp(A(0)); RET((uint32_t)(f ? feof(f) : 1)); }
 static void u_ferror_(CPU *c) { FILE *f = w64_ucrt_fp(A(0)); RET((uint32_t)(f ? ferror(f) : 1)); }
-static void u_fgetc_(CPU *c) { FILE *f = w64_ucrt_fp(A(0)); RET((uint32_t)(f ? fgetc(f) : -1)); }
+extern FILE *w64_trace_fp; void w64_trace_op(const char *, long, long, long);
+static void u_fgetc_(CPU *c) { FILE *f = w64_ucrt_fp(A(0)); int r = f ? fgetc(f) : -1; if (f && f == w64_trace_fp) w64_trace_op("fgetc", 0, 0, r); RET((uint32_t)r); }
 static void u_ungetc_(CPU *c) { FILE *f = w64_ucrt_fp(A(1)); RET((uint32_t)(f ? ungetc(AI(0), f) : -1)); }
 static void u_puts_(CPU *c) { RET((uint32_t)(A(0) ? puts(AS(0)) : -1)); }
 static void u_setvbuf_(CPU *c) { FILE *f = w64_ucrt_fp(A(0)); RET((uint32_t)(f ? setvbuf(f, AP(1), AI(2), (size_t)A(3)) : -1)); }

@@ -121,11 +121,14 @@ jobs:
             cargo-${{ hashFiles('jit/Cargo.lock', 'docker/Dockerfile') }}-
             cargo-
 
-      - name: Restore native cache (Ninja build dir + ccache)
+      # ccache only, NOT the Ninja build dir: restored objects + git-mtime
+      # restore can ship stale code when overlapping runs save caches out of
+      # order (Documents->media routing was in repo but not in the APK).
+      # ccache is content-addressed, so hits are always correct.
+      - name: Restore native cache (ccache)
         uses: actions/cache/restore@v4
         with:
           path: |
-            build
             .ci-cache/ccache
           key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
@@ -250,12 +253,11 @@ jobs:
             jit/target
           key: cargo-${{ hashFiles('jit/Cargo.lock', 'docker/Dockerfile') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Save native cache (Ninja build dir + ccache)
+      - name: Save native cache (ccache)
         if: always()
         uses: actions/cache/save@v4
         with:
           path: |
-            build
             .ci-cache/ccache
           key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
 

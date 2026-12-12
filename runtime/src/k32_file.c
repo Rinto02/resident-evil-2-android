@@ -105,6 +105,8 @@ void w64_host_path(const char *win, char *out, size_t cap)
             /* Documents saves live in Android/media/<pkg>/saves (accessible,
              * where bundled profile.dat is seeded on app open) */
             snprintf(tmp, sizeof tmp, "%s%s", getenv("W64_SAVEDIR"), norm + 51);
+            { static int once; if (!once) { once = 1;
+              w64_log("[path] Documents saves -> %s (W64_SAVEDIR)", tmp); } }
         } else if (ieq_prefix(norm, VGAME) && (norm[7] == 0 || norm[7] == '\\' || norm[7] == '/')) {
             snprintf(tmp, sizeof tmp, "%s%s", w64_gamedir, norm + 7);
         } else if (norm[0] && norm[1] == ':') {

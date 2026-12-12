@@ -629,7 +629,15 @@ static void sb_xsgetn_(CPU *c)
             RET((uint64_t)n);
         }
     }
-    RET(0);
+    /* Empty get area: pull through uflow (filebuf reads the file). Returning
+     * 0 here made istream::read see an empty profile.dat. */
+    int64_t got = 0;
+    while (got < cnt) {
+        int ch = sbn_sbumpc_impl(c, s);
+        if (ch == -1) break;
+        wr8(dst + (uint64_t)got, (uint8_t)ch); got++;
+    }
+    RET((uint64_t)got);
 }
 /* MSVC x64 basic_ios<char> (sizeof == 0x60):
  * +0x10 _Mystate, +0x18 _Fmtfl, +0x20 _Prec, +0x28 _Wide,
@@ -1484,7 +1492,7 @@ static void fiopen_log(const char *win, const char *host, const char *m, FILE *f
  * dialog) now resolves into Android/media (FUSE): each fopen there costs
  * ~ms, collapsing FPS to single digits. Cache the save directory listing;
  * a read probe for a name absent from the listing fails ENOENT in-memory.
- * Listing refreshes every 2 s and after any write-mode open. */
+ * Listing refreshes every 30 s and after any write-mode open. */
 static int save_probe_absent(const char *host, const char *m)
 {
     if (m[0] != 'r' || m[1] == '+') return 0;
@@ -1499,7 +1507,7 @@ static int save_probe_absent(const char *host, const char *m)
     memcpy(d, host, dl); d[dl] = 0;
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
     long age_ms = (now.tv_sec - stamp.tv_sec) * 1000 + (now.tv_nsec - stamp.tv_nsec) / 1000000;
-    if (nnames < 0 || strcmp(dir, d) || age_ms > 2000) {
+    if (nnames < 0 || strcmp(dir, d) || age_ms > 30000) {
         snprintf(dir, sizeof dir, "%s", d); nnames = 0; stamp = now;
         DIR *dp = opendir(d);
         if (dp) { struct dirent *e;

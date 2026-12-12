@@ -1275,8 +1275,15 @@ static void SHCreateDirectoryExW_(CPU *c) /* (hwnd, path, secAttr) -> Win32 erro
     w64_host_path(u, p, sizeof p);
     static unsigned nlog;
     int dolog = nlog < 60; /* diagnostics: the profile step retries this forever */
+    /* Cache known-existing dirs: game calls this per frame, stat on
+     * Android/media FUSE collapses FPS. */
+    static char known[16][1024]; static int nknown;
+    for (int i = 0; i < nknown; i++)
+        if (!strcmp(known[i], p)) { free(u); RET(ERROR_ALREADY_EXISTS); }
     struct stat st;
     if (stat(p, &st) == 0) {
+        if (S_ISDIR(st.st_mode) && nknown < 16)
+            snprintf(known[nknown++], 1024, "%s", p);
         uint32_t r = S_ISDIR(st.st_mode) ? ERROR_ALREADY_EXISTS : ERROR_ACCESS_DENIED;
         if (dolog) { nlog++; w64_log("[shdir] '%s' -> '%s' exists dir=%d -> %u", u, p, S_ISDIR(st.st_mode) ? 1 : 0, r); }
         free(u);

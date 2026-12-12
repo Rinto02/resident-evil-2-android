@@ -665,7 +665,23 @@ static int sbn_sbumpc_impl(CPU *c, uint64_t s)
         return ch;
     }
     uint64_t vt = rd64(s), fn = vt > 0x10000 ? rd64(vt + 7 * 8) : 0;
-    return fn > 0x10000 && !W64_IS_SENTINEL(fn) ? (int32_t)w64_call(c, fn, 1, s) : -1;
+    if (fn > 0x10000 && !W64_IS_SENTINEL(fn)) return (int32_t)w64_call(c, fn, 1, s);
+    /* uflow not overridden (basic_filebuf only overrides underflow): the base class
+     * uflow is a host stub, so do what basic_streambuf::uflow does: underflow(), then
+     * consume the character it put in the get area. */
+    uint64_t uf = vt > 0x10000 ? rd64(vt + 6 * 8) : 0;
+    if (!(uf > 0x10000) || W64_IS_SENTINEL(uf)) return -1;
+    int r = (int32_t)w64_call(c, uf, 1, s);
+    if (r == -1) return -1;
+    gp = rd64(s + 0x38); gc = rd64(s + 0x50);
+    if (gp && gc && (int32_t)rd32(gc) > 0 && rd64(gp)) {
+        uint64_t p = rd64(gp);
+        int ch = rd8(p);
+        wr64(gp, p + 1);
+        wr32(gc, rd32(gc) - 1);
+        return ch;
+    }
+    return r & 0xff;
 }
 static void sb_sgetc_(CPU *c) { RET((uint32_t)sbn_sgetc_impl(c, A(0))); }
 static void sb_snextc_(CPU *c)
@@ -674,11 +690,12 @@ static void sb_snextc_(CPU *c)
     if (sbn_sbumpc_impl(c, s) == -1) RET((uint32_t)-1);
     RET((uint32_t)sbn_sgetc_impl(c, s));
 }
-static void sb_xsgetn_(CPU *c)
+/* Read up to cnt bytes from streambuf s without consulting the vtable's xsgetn
+ * (that slot is this host function for plain basic_filebuf). */
+static int64_t sb_read_local(CPU *c, uint64_t s, uint64_t dst, int64_t cnt)
 {
-    uint64_t s = A(0), dst = A(1); int64_t cnt = (int64_t)A(2);
     int64_t got = 0;
-    if (!s || !dst || cnt <= 0) RET(0);
+    if (!s || !dst || cnt <= 0) return 0;
     uint64_t gp = rd64(s + 0x38), gc = rd64(s + 0x50);
     if (gp && gc) {
         int32_t avail = (int32_t)rd32(gc);
@@ -698,7 +715,18 @@ static void sb_xsgetn_(CPU *c)
         if (ch == -1) break;
         wr8(dst + (uint64_t)got, (uint8_t)ch); got++;
     }
-    RET((uint64_t)got);
+    return got;
+}
+/* sgetn(): honours a derived class's own xsgetn override, else reads locally. */
+static int64_t sb_sgetn_impl(CPU *c, uint64_t s, uint64_t dst, int64_t cnt)
+{
+    uint64_t vt = s ? rd64(s) : 0, xs = vt > 0x10000 ? rd64(vt + 8 * 8) : 0;
+    if (xs > 0x10000 && !W64_IS_SENTINEL(xs)) return (int64_t)w64_call(c, xs, 3, s, dst, (uint64_t)cnt);
+    return sb_read_local(c, s, dst, cnt);
+}
+static void sb_xsgetn_(CPU *c)
+{
+    RET((uint64_t)sb_read_local(c, A(0), A(1), (int64_t)A(2)));
 }
 /* MSVC x64 basic_ios<char> (sizeof == 0x60):
  * +0x10 _Mystate, +0x18 _Fmtfl, +0x20 _Prec, +0x28 _Wide,
@@ -731,23 +759,7 @@ static uint64_t stream_get_ios(uint64_t self)
 static void istream_get1_(CPU *c)
 {
     uint64_t self = A(0), ios = stream_get_ios(self), sb = ios ? rd64(ios + 0x48) : 0;
-    int ch = -1;
-    if (sb) {
-        uint64_t gp = rd64(sb + 0x38), gc = rd64(sb + 0x50);
-        if (gp && gc && (int32_t)rd32(gc) > 0 && rd64(gp)) {
-            uint64_t p = rd64(gp);
-            ch = (int)(uint8_t)rd8(p);
-            wr64(gp, p + 1);
-            wr32(gc, rd32(gc) - 1);
-        } else {
-            uint64_t vt = rd64(sb);
-            if (vt > 0x10000) {
-                uint64_t uf = rd64(vt + 7 * 8); /* uflow */
-                if (uf > 0x10000 && !W64_IS_SENTINEL(uf))
-                    ch = (int)w64_call(c, uf, 1, sb);
-            }
-        }
-    }
+    int ch = sb ? sbn_sbumpc_impl(c, sb) : -1;
     if (self) wr64(self + 8, ch == -1 ? 0 : 1);
     if (ch == -1 && ios) wr32(ios + 0x10, rd32(ios + 0x10) | 3); /* eofbit | failbit */
     RET((uint64_t)(int64_t)ch);
@@ -1301,6 +1313,69 @@ static void istream_ipfx_(CPU *c)
         }
     }
     RET(1);
+}
+/* basic_istream<char>::read/peek/gcount/tellg/seekg(pos): these were stubs (read did
+ * nothing, tellg reported offset 0, gcount 0), so any ifstream-based load - profile.dat,
+ * saves - saw an empty file. _Chcount lives at istream+8; ios_base::_State at ios+0x10. */
+static void istream_read_(CPU *c)
+{
+    uint64_t self = A(0), dst = A(1); int64_t n = (int64_t)A(2);
+    uint64_t ios = stream_get_ios(self), sb = ios ? rd64(ios + 0x48) : 0;
+    if (self) wr64(self + 8, 0);
+    if (!ios) RET(self);
+    if (!sb || rd32(ios + 0x10)) { wr32(ios + 0x10, rd32(ios + 0x10) | (sb ? 2u : 6u)); RET(self); }
+    if (n > 0) {
+        int64_t got = sb_sgetn_impl(c, sb, dst, n);
+        wr64(self + 8, (uint64_t)got);
+        if (got != n) wr32(ios + 0x10, rd32(ios + 0x10) | 3u);   /* eofbit | failbit */
+    }
+    RET(self);
+}
+static void istream_peek_(CPU *c)
+{
+    uint64_t self = A(0), ios = stream_get_ios(self), sb = ios ? rd64(ios + 0x48) : 0;
+    if (self) wr64(self + 8, 0);
+    if (!ios) RET((uint32_t)-1);
+    if (!sb || rd32(ios + 0x10)) { wr32(ios + 0x10, rd32(ios + 0x10) | (sb ? 2u : 6u)); RET((uint32_t)-1); }
+    int ch = sbn_sgetc_impl(c, sb);
+    if (ch == -1) wr32(ios + 0x10, rd32(ios + 0x10) | 1u);      /* eofbit */
+    RET((uint32_t)ch);
+}
+static void istream_gcount_(CPU *c) { RET(A(0) ? rd64(A(0) + 8) : 0); }
+/* tellg: pos_type is fpos<_Mbstatet> (24 bytes, returned via hidden pointer in A(1)). */
+static void istream_tellg_(CPU *c)
+{
+    uint64_t self = A(0), sr = A(1);
+    uint64_t ios = stream_get_ios(self), sb = ios ? rd64(ios + 0x48) : 0;
+    int ok = 0;
+    if (sr) { wr64(sr, (uint64_t)-1); wr64(sr + 8, 0); wr64(sr + 16, 0); }
+    if (sr && sb && !(rd32(ios + 0x10) & 6u)) {
+        uint64_t vt = rd64(sb), seekoff = vt > 0x10000 ? rd64(vt + 10 * 8) : 0;
+        if (seekoff > 0x10000 && !W64_IS_SENTINEL(seekoff)) {
+            w64_call(c, seekoff, 5, sb, sr, 0ull, 1ull /* cur */, 1ull /* in */);
+            ok = 1;
+        }
+    }
+    (void)ok;
+    RET(sr);
+}
+/* seekg(pos_type): the 24-byte fpos is passed by pointer in A(1). */
+static void istream_seekg_pos_(CPU *c)
+{
+    uint64_t self = A(0), pos = A(1);
+    uint64_t ios = stream_get_ios(self), sb = ios ? rd64(ios + 0x48) : 0;
+    if (!ios) RET(self);
+    wr32(ios + 0x10, rd32(ios + 0x10) & ~1u);                    /* clear eofbit */
+    if (rd32(ios + 0x10) & 6u) RET(self);
+    int ok = 0;
+    uint64_t vt = sb ? rd64(sb) : 0, seekpos = vt > 0x10000 ? rd64(vt + 11 * 8) : 0;
+    if (pos && seekpos > 0x10000 && !W64_IS_SENTINEL(seekpos)) {
+        uint64_t res[3] = { 0, 0, 0 };
+        w64_call(c, seekpos, 4, sb, (uint64_t)(uintptr_t)res, pos, 1ull /* in */);
+        ok = (int64_t)(res[0] + res[1]) != -1;
+    }
+    if (!ok) wr32(ios + 0x10, rd32(ios + 0x10) | 2u);            /* failbit */
+    RET(self);
 }
 static void wistream_ipfx_(CPU *c)
 {
@@ -2642,12 +2717,12 @@ static const w64_export_t ue5_compat_exports[] = {
     { "MSVCP140.dll", "??1?$basic_istream@DU?$char_traits@D@std@@@std@@UEAA@XZ", u_retv_ },
     { "MSVCP140.dll", "??_D?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAXXZ", u_retv_ },
     { "MSVCP140.dll", "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z", istream_ipfx_ },
-    { "MSVCP140.dll", "?read@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@PEAD_J@Z", msvcp_ret_this_ },
-    { "MSVCP140.dll", "?tellg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA?AV?$fpos@U_Mbstatet@@@2@XZ", msvcp_ret_sret_fpos_ },
-    { "MSVCP140.dll", "?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@V?$fpos@U_Mbstatet@@@2@@Z", msvcp_ret_this_ },
-    { "MSVCP140.dll", "?peek@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAHXZ", u_ret_neg1_ },
+    { "MSVCP140.dll", "?read@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@PEAD_J@Z", istream_read_ },
+    { "MSVCP140.dll", "?tellg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA?AV?$fpos@U_Mbstatet@@@2@XZ", istream_tellg_ },
+    { "MSVCP140.dll", "?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@V?$fpos@U_Mbstatet@@@2@@Z", istream_seekg_pos_ },
+    { "MSVCP140.dll", "?peek@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAHXZ", istream_peek_ },
     { "MSVCP140.dll", "?get@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAHXZ", istream_get1_ },
-    { "MSVCP140.dll", "?gcount@?$basic_istream@DU?$char_traits@D@std@@@std@@QEBA_JXZ", u_ret0_ },
+    { "MSVCP140.dll", "?gcount@?$basic_istream@DU?$char_traits@D@std@@@std@@QEBA_JXZ", istream_gcount_ },
     { "MSVCP140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAF@Z", msvcp_ret_this_ },
     { "MSVCP140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAG@Z", msvcp_ret_this_ },
     { "MSVCP140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAH@Z", msvcp_ret_this_ },

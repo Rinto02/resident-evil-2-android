@@ -121,10 +121,12 @@ public class SottrActivity extends SDLActivity {
         if (ctx == null || userDir == null) return;
         File docs = new File(userDir, "C/Users/Player/Documents/Shadow of the Tomb Raider");
         File[] targets = {
+            new File(docs, "76561197960267366/profile.dat"),
             new File(docs, "76561197960265729/profile.dat"),
             new File(docs, "profile.dat"),
             new File(userDir, "steam_saves/profile.dat"),
             saveDir != null ? new File(saveDir, "profile.dat") : null,
+            saveDir != null ? new File(saveDir, "76561197960267366/profile.dat") : null,
             saveDir != null ? new File(saveDir, "76561197960265729/profile.dat") : null,
         };
         byte[] data = null;

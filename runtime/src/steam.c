@@ -37,7 +37,7 @@ static void steam_save_dir(char *dir, size_t cap)
  *   /storage/emulated/0/Download/profile.dat, /storage/emulated/0/profile.dat
  * Targets: <save dir>, <user dir>/steam_saves, and the Documents paths.
  * Device log 2026-12-12 proved the game actually reads/writes under
- * C:\Users\Player\Documents\Shadow of the Tomb Raider\76561197960265729\
+ * C:\Users\Player\Documents\Shadow of the Tomb Raider\76561197960267366\ (profile SteamID; legacy fake was 76561197960265729)
  * (its SteamID64 subfolder: saveN.dat probes + SHCreateDirectoryExW there,
  * no RemoteStorage calls at all), so that subfolder is the primary target;
  * the parent Documents folder is kept as a fallback. */
@@ -80,19 +80,24 @@ void w64_seed_profile(void)
     done = 1;
     char savedir[1100];
     steam_save_dir(savedir, sizeof savedir);
-    char targets[5][1400];
+    char targets[7][1400];
     snprintf(targets[0], sizeof targets[0], "%s/profile.dat", savedir);
     snprintf(targets[1], sizeof targets[1], "%s/steam_saves/profile.dat",
              w64_userdir[0] ? w64_userdir : ".");
     snprintf(targets[2], sizeof targets[2],
-             "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960265729/profile.dat",
+             "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960267366/profile.dat",
              w64_userdir[0] ? w64_userdir : ".");
     snprintf(targets[3], sizeof targets[3],
              "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/profile.dat",
              w64_userdir[0] ? w64_userdir : ".");
     /* With Documents->Android/media routing (k32_file.c) the game path
-     * resolves to <savedir>/76561197960265729/profile.dat. */
-    snprintf(targets[4], sizeof targets[4], "%s/76561197960265729/profile.dat", savedir);
+     * resolves to <savedir>/76561197960267366/profile.dat. Seed the legacy fake-ID
+     * folder too, in case an older build/save already points there. */
+    snprintf(targets[4], sizeof targets[4], "%s/76561197960267366/profile.dat", savedir);
+    snprintf(targets[5], sizeof targets[5],
+             "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960265729/profile.dat",
+             w64_userdir[0] ? w64_userdir : ".");
+    snprintf(targets[6], sizeof targets[6], "%s/76561197960265729/profile.dat", savedir);
     /* No early return when only some targets exist: a previous build
      * seeded the save dir but not the SteamID Documents folder the game
      * reads, and the dialog persisted. copy_file skips existing files. */
@@ -114,7 +119,7 @@ void w64_seed_profile(void)
                 "and relaunch", savedir);
         return;
     }
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 7; i++)
         if (copy_file(src, targets[i]))
             w64_log("[profile] seeded profile.dat from %s -> %s", src, targets[i]);
     if (file_nonempty(targets[2]))
@@ -434,7 +439,11 @@ static void method(CPU *c)
     size_t pl = h ? (size_t)(h - n) : strlen(n);
     char ifn[64];
     snprintf(ifn, sizeof ifn, "%.*s", (int)pl, n);
-    const uint64_t steamid = 0x0110000100000001ull;
+    /* User's PC profile lives under SteamID64 76561197960267366; the old
+     * fake 76561197960265729 made SOTTR create/read a different Documents
+     * subfolder, so profile.dat was never recognised (device log
+     * 2026-12-12). Return the profile's ID from every CSteamID slot. */
+    const uint64_t steamid = 76561197960267366ull; /* 0x0110000100000666 */
     uint64_t r = 0;
     int sret = 0;
     if (!strncmp(ifn, "SteamClient", 11)) {
@@ -680,7 +689,7 @@ static void method(CPU *c)
         }
     }
     if (sret) { wr64(c->rdx, steamid); r = c->rdx; }
-    if (!dup) w64_log("[steam] %s -> %#llx%s", n, (unsigned long long)r, sret ? " (CSteamID)" : "");
+    if (!dup) w64_log("[steam] %s -> %#llx%s%llu%s", n, (unsigned long long)r, sret ? " (CSteamID " : "", sret ? (unsigned long long)steamid : 0ull, sret ? ")" : "");
     RET(r);
 }
 

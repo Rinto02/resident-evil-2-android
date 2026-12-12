@@ -1578,12 +1578,18 @@ static int profile_exists(void)
     char path[1024]; struct stat st;
     if (w64_userdir[0]) {
         snprintf(path, sizeof path,
+                 "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960267366/profile.dat",
+                 w64_userdir);
+        if (stat(path, &st) == 0 && st.st_size > 0) return 1;
+        snprintf(path, sizeof path,
                  "%s/C/Users/Player/Documents/Shadow of the Tomb Raider/76561197960265729/profile.dat",
                  w64_userdir);
         return stat(path, &st) == 0 && st.st_size > 0;
     }
     const char *dir = getenv("W64_SAVEDIR");
     if (dir && *dir) {
+        snprintf(path, sizeof path, "%s/76561197960267366/profile.dat", dir);
+        if (stat(path, &st) == 0 && st.st_size > 0) return 1;
         snprintf(path, sizeof path, "%s/76561197960265729/profile.dat", dir);
         if (stat(path, &st) == 0 && st.st_size > 0) return 1;
         snprintf(path, sizeof path, "%s/profile.dat", dir);
